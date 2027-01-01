@@ -49,6 +49,10 @@ def script_name(body):
     return None, 0
 
 
+class ApiError(Exception):
+    """剧本故意制造的 API 错误，不算测试出错。"""
+
+
 class MockModel:
     """按剧本回答：scripts[名字] 是一组步骤，每个工具轮次走一步。名字见 script_name。
 
@@ -79,7 +83,8 @@ class MockModel:
                 try:
                     message = model.answer(body)
                 except Exception as e:  # 400 不会被运行时重试，避免测试挂住
-                    model.errors.append(repr(e))
+                    if not isinstance(e, ApiError):
+                        model.errors.append(repr(e))
                     return self.send_json(400, {"type": "error", "error": {
                         "type": "invalid_request_error", "message": repr(e)}})
                 if not body.get("stream"):

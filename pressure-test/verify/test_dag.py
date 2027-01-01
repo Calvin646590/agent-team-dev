@@ -3,13 +3,17 @@
 
 在真实 git 仓库和真实文件上走完整流程。agent 由测试代码扮演，派发 / 启动 / 停止都经过真实 hook 代码。
 用法：test_dag.py [测试名...]。退出码：全过 0；任一失败 1。"""
+import glob
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 
 import harness
@@ -21,6 +25,7 @@ spec = importlib.util.spec_from_file_location("task_lifecycle", LIFECYCLE)
 lifecycle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lifecycle)
 dag = lifecycle.dag
+dag.SETTLE = 0  # 没有进展时不等待，见 test_crash_races
 
 os.environ.pop("CLAUDE_PROJECT_DIR", None)
 
@@ -99,6 +104,8 @@ class Lab:
             cwd = os.path.join(tree, os.path.relpath(self.root, self.repo)) if self.root != self.repo else tree
         agent = Agent(self, call, agent_id, cwd)
         agent.context = self.hook("SubagentStart", agent_type=agent.type, agent_id=agent_id, cwd=cwd)
+        self.hook("PostToolUse", tool_name="Agent", tool_input=call, tool_response={
+            "isAsync": True, "status": "async_launched", "agentId": agent_id})
         return agent
 
     def work(self, result):
@@ -481,6 +488,83 @@ def test_retry_and_escalate():
     check("候选说明里标出跳过的任务", "已跳过" in lab.get("zz-merge").body)
 
 
+def test_dead_agents():
+    """agent 启动失败、中途崩溃、结束却没回报：由 hook 记为失败，next 直接带着原因重派，不会一直等。"""
+    lab = Lab("content", config="retry:\n  max_attempts: 9")
+    lab.task("01-a", "writer")
+    lab.task("02-b", "writer")
+
+    def tool_event(event, call, **extra):
+        lab.hook(event, tool_name="Agent", tool_input=call, **extra)
+
+    def redo(result, reason):
+        """01-a 重派并带上原因，02-b 不受影响。"""
+        return ids(result) == ["01-a"] and reason in result["calls"][0]["prompt"] and lab.get("02-b").attempts == 1
+    first, second = lab.dag("next")["calls"]
+    b = lab.launch(second)
+    tool_event("PreToolUse", first)
+    tool_event("PostToolUseFailure", first, error="Agent type 'writer' not found")
+    result = lab.dag("next")
+    check("启动失败 → 重派", redo(result, "not found"), result)
+
+    call = result["calls"][0]
+    a = lab.launch(call)
+    lab.hook("StopFailure", agent_type="writer", agent_id=a.id, cwd=a.cwd, error="overloaded", last_assistant_message="API Error: 529")
+    result = lab.dag("next")
+    check("后台中途崩溃 → 只重派它自己的任务", redo(result, "529"), result)
+
+    call = result["calls"][0]
+    tool_event("PreToolUse", call)
+    lab.hook("SubagentStart", agent_type="writer", agent_id="fg", cwd=lab.root)
+    tool_event("PostToolUse", call, tool_response={"status": "completed", "agentId": "fg"})
+    result = lab.dag("next")
+    check("前台结束却没有结果块 → 重派", redo(result, "结果块"), result)
+
+    a = lab.launch(result["calls"][0])
+    look = {"subagent_type": "Explore", "prompt": f"看看 {lab.get('01-a').path}"}
+    tool_event("PostToolUse", look, tool_response={"status": "completed", "agentId": "e"})
+    tool_event("PostToolUseFailure", look, error="x")
+    tool_event("PostToolUse", {"subagent_type": "writer", "prompt": "修个小问题"}, tool_response={"status": "completed", "agentId": "w"})
+    tool_event("PostToolUse", result["calls"][0], tool_response="看不懂的返回")
+    lab.hook("StopFailure", error="overloaded")
+    lab.hook("StopFailure", agent_type="writer", agent_id="w", error="overloaded")
+    check("无关 agent 或主会话出错 → 继续等", lab.dag("next").get("running") == ["01-a", "02-b"])
+    a.write("content/a.md")
+    a.report("content/a.md")
+    lab.hook("StopFailure", agent_type="writer", agent_id=a.id, cwd=a.cwd, error="overloaded")
+    b.write("content/b.md")
+    b.report("content/b.md")
+    result = lab.dag("next")
+    check("已经回报的不受影响", [f["status"] for f in result["finished"]] == ["done", "done"], result)
+
+
+def test_crash_races():
+    """运行时不等 StopFailure hook：出错通知可能先到主会话，也可能在记下对应关系之前 agent 就崩了。"""
+    lab = Lab("content")
+    lab.task("01-a", "writer")
+    a = lab.launch(lab.dag("next")["calls"][0])
+
+    def crash(agent_id):
+        lab.hook("StopFailure", agent_type="writer", agent_id=agent_id, cwd=lab.root, error="x", last_assistant_message="API Error: 529")
+    dag.SETTLE = 10
+    late = threading.Timer(0.5, crash, [a.id])
+    late.start()
+    started = time.monotonic()
+    result = lab.dag("next")
+    late.join()
+    check("通知先到、失败后记 → next 稍等后给出重派", ids(result) == ["01-a"] and "529" in result["calls"][0]["prompt"], result)
+    check("记下后立刻继续，不等满时限", time.monotonic() - started < 5)
+
+    call = result["calls"][0]
+    lab.hook("PreToolUse", tool_name="Agent", tool_input=call)
+    lab.hook("SubagentStart", agent_type="writer", agent_id="fast", cwd=lab.root)
+    crash("fast")
+    lab.hook("PostToolUse", tool_name="Agent", tool_input=call, tool_response={"isAsync": True, "status": "async_launched", "agentId": "fast"})
+    dag.SETTLE = 0
+    result = lab.dag("next")
+    check("崩得比登记还快 → 照样记为失败", ids(result) == ["01-a"] and lab.get("01-a").attempts == 3, result)
+
+
 def test_idempotent_next():
     lab = Lab()
     lab.task("01-a")
@@ -711,23 +795,28 @@ def test_fork_write_guard():
     lab = Lab("content")
     lab.task("01-a", "writer")
 
-    def denied(target, agent_type="writer"):
+    def denied(target, agent=None, agent_type="writer"):
         done = subprocess.run([sys.executable, SCOPE_GUARD], text=True, capture_output=True, input=json.dumps(
-            {"agent_type": agent_type, "cwd": lab.root, "tool_input": {"file_path": target}}))
+            {"agent_type": agent.type if agent else agent_type, "agent_id": agent.id if agent else "x", "cwd": lab.root,
+             "tool_input": {"file_path": target}}))
         assert done.returncode == 0, done.stderr
         return '"deny"' in done.stdout
     check("没有任务时不限制", not denied("content/a.md"))
     agent = lab.launch(lab.dag("next")["calls"][0])
-    check("任务期间直接改主工作区 → 拒绝", denied("content/a.md") and denied(f"{lab.root}/README.md"))
-    check("写自己的 fork → 放行", not denied(f"{agent.space}/content/a.md"))
-    check("写别人的 fork → 拒绝", denied(f"{lab.root}/.agent-team/forks/writer-09-z/content/a.md"))
-    check("其他 agent 不受影响", not denied("content/a.md", "hr"))
+    check("任务期间直接改主工作区 → 拒绝", denied("content/a.md", agent) and denied(f"{lab.root}/README.md", agent))
+    check("写自己的 fork → 放行", not denied(f"{agent.space}/content/a.md", agent))
+    check("写别人的 fork → 拒绝", denied(f"{lab.root}/.agent-team/forks/writer-09-z/content/a.md", agent))
+    lab.task("02-b", "writer")
+    other = lab.launch(lab.dag("next")["calls"][0])
+    check("同类 agent 并行时也只能写自己的 fork", denied(f"{other.space}/content/a.md", agent)
+          and denied(f"{agent.space}/content/a.md", other) and not denied(f"{other.space}/content/a.md", other))
+    lab.dag("skip", "02-b")
+    check("其他 agent 不受影响", not denied("content/a.md", agent_type="hr"))
     agent.write("content/a.md")
     agent.report("content/a.md")
-    merge = lab.dag("next")
-    lab.launch(merge["calls"][0])
-    check("Merger 可以写候选，不能改状态", not denied(f"{lab.root}/.agent-team/candidate.md", dag.MERGER)
-          and denied(f"{lab.root}/.agent-team/run.json", dag.MERGER))
+    merger = lab.launch(lab.dag("next")["calls"][0])
+    check("Merger 可以写候选，不能改状态", not denied(f"{lab.root}/.agent-team/candidate.md", merger)
+          and denied(f"{lab.root}/.agent-team/run.json", merger))
 
 
 def test_office():
@@ -1105,6 +1194,35 @@ def test_check():
     check("development 不在 git 仓库里 → 指出", any("git" in p for p in lab.dag("check")["problems"]))
     lab = Lab(config="apply_policy: nope")
     check("设置无效 → 报错", "apply_policy" in lab.dag("check").get("error", ""))
+
+
+def test_documented_examples():
+    """README 里的配置和 agent 示例照抄能用；仓库里的示例项目没有过时。"""
+    def problems(folder):
+        git(folder, "init", "-q")
+        git(folder, "add", "-A")
+        git(folder, "commit", "-qm", "x")
+        lab.root = folder
+        result = lab.dag("check")
+        return result.get("problems", result)
+    lab = Lab("content")
+    readme = read(f"{PLUGIN}/README.md")
+    config = re.search(r"(?s)````markdown\n(.*?)````", readme).group(1)
+    agent = re.search(r"(?s)```markdown\n(---\n.*?)```", readme).group(1)
+    d = tempfile.mkdtemp(dir=TMP)
+    write(f"{d}/README.md", "# x\n\n" + config)
+    for role in ("developer", "tester"):
+        write(f"{d}/.claude/agents/{role}.md", agent.replace("name: developer", f"name: {role}"))
+    check("README 的示例", problems(d) == [], problems(d))
+
+    home = os.path.dirname(PLUGIN)
+    samples = [os.path.dirname(os.path.dirname(p)) for p in glob.glob(f"{home}/demo/*/.claude/agents") + glob.glob(f"{home}/pressure-test/*/.claude/agents")]
+    check("找到示例项目", len(samples) == 5, samples)
+    for sample in samples:
+        d = tempfile.mkdtemp(dir=TMP)
+        shutil.copytree(f"{sample}/.claude", f"{d}/.claude")
+        shutil.copy(f"{sample}/README.md", d)
+        check(f"示例项目 {os.path.basename(sample)}", problems(d) == [], problems(d))
 
 
 def test_dry_run():

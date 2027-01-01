@@ -12,18 +12,18 @@ import tempfile
 
 import harness
 from harness import PLUGIN, TMP, check, git, read, result_block, write
-from runtime import claude, find_claude, run_session, text_of, tool
+from runtime import ApiError, claude, find_claude, run_session, text_of, tool
 
 
 def jsonl(path):
     return [json.loads(line) for line in (read(path) or "").splitlines() if line.strip()]
 
 
-def project(kind, agents, enforcement="strict"):
+def project(kind, agents, enforcement="strict", policy=""):
     """agents: {name: write glob}。返回已提交的 git 项目。"""
     d = tempfile.mkdtemp(dir=TMP)
     write(f"{d}/README.md", f"# demo\n\n## team-config\n```yaml\nkind: {kind}\n"
-                            f"files_scope_enforcement: {enforcement}\n```\n")
+                            f"files_scope_enforcement: {enforcement}\n" + (f"apply_policy: {policy}\n" if policy else "") + "```\n")
     write(f"{d}/.gitignore", ".agent-team/\n.claude/worktrees/\n")
     for name, scope in agents.items():
         write(f"{d}/.claude/agents/{name}.md",
@@ -233,20 +233,42 @@ def test_content_flow_from_command():
                   if "a.md" in files), log)
 
 
+def test_init():
+    """在还没配置的目录里 init：说明读得到，检查不用授权，写好后检查通过。"""
+    d = tempfile.mkdtemp(dir=TMP)
+
+    def read_guide(body):  # 路径取自命令正文，应指向插件自己的 README
+        text = "\n".join(text_of(m["content"]) for m in body["messages"])
+        return tool("Read", file_path=re.search(r"`([^`\s]+/README\.md)`", text).group(1))
+
+    def after_user_agrees(body):  # 写 .claude/ 必须由用户点允许，这里代表已经点过、文件已写好
+        write(f"{d}/README.md", "# x\n\n## team-config\n\n```yaml\nkind: content\n```\n")
+        write(f"{d}/.claude/agents/writer.md", "---\nname: writer\ndescription: 写手\nfiles_scope:\n  write: [\"docs/**\"]\n---\n你是写手\n")
+        return tool("Bash", command=f"{DAG} check", description="检查")
+    run = run_session(d, {"main": [read_guide, tool("Bash", command=f"{DAG} check", description="检查"), after_user_agrees]},
+                      prompt="/agent-team:agent-team init content [[script:main]]", allow=(), mode="default")
+    if healthy(run):
+        check("读说明、运行 check 都不用授权", run.denials() == [], run.denials())
+        check("读到了配置格式", "## team-config" in run.results[0][1], run.results[0])
+        check("没配置时指向 init，写好后没有问题", "init" in run.results[1][1] and '"problems": []' in run.results[2][1], run.results)
+
+
 def test_old_style_agent():
-    """旧写法的 agent 会自己把 status: done 写回任务文件：被拦下并说明，任务照样完成。"""
+    """office 全流程。旧写法的 agent 会自己把 status: done 写回任务文件：被拦下并说明，任务照样完成。"""
     d = project("office", {"hr": "docs/**"}, enforcement="advisory")
     task(d, "01-a", "hr")
     path = f"{d}/.agent-team/tasks/01-a.md"
     run = run_session(d, {
-        "main": pilot(run_in_background=False),
+        "main": pilot("accept", run_in_background=False),
         "01-a": [tool("Write", file_path=f"{d}/docs/a.md", content="A\n"), tool("Read", file_path=path),
                  tool("Edit", file_path=path, old_string="status: in_progress", new_string="status: done")],
         "zz-merge": [tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
-    }, {"01-a": result_block("01-a", ["docs/a.md"]), "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])})
+    }, {"01-a": result_block("01-a", ["docs/a.md"]), "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])},
+        allow=("Agent", CLICK_ACCEPT))
     if healthy(run):
         check("改任务文件被拦，并说明结果写在哪", run.failed("由系统维护"), run.results)
-        check("任务照样完成，进入审核", any('"action": "present"' in text for _, text in run.results), run.results)
+        check("任务照样完成，accept 结束本轮", "accept →" in (read(f"{d}/.agent-team/log.md") or "")
+              and read(f"{d}/docs/a.md") == "A\n", run.results)
 
 
 def test_agent_definitions():
@@ -268,6 +290,53 @@ def test_agent_definitions():
         known = names & set(json.JSONDecoder().raw_decode(run.results[0][1])[0]["agents"]) if run.results[0][1][:1] == "{" else None
         check("check 不用授权", run.denials() == [], run.results)
         check("内核与运行时认得的 agent 一致", known == loaded, f"只有内核认: {(known or set()) - loaded}；只有运行时认: {loaded - (known or set())}")
+
+
+def test_agent_created_in_session():
+    """会话中途新建的 agent 派不出去（README 和 skill 都这么说）；失败会被记下，新开会话就能接着做。"""
+    d = project("content", {})
+    task(d, "01-a", "late")
+
+    def create_then_next(body):
+        write(f"{d}/.claude/agents/late.md", "---\nname: late\ndescription: 新来的\n---\n你是新来的\n")
+        return tool("Bash", command=f"{DAG} next", description="推进")
+    step = pilot(run_in_background=False)
+    run = run_session(d, {"main": [create_then_next, step[0]], "01-a": []})
+    if healthy(run):
+        log = read(f"{d}/.agent-team/log.md") or ""
+        check("运行时不认识它，内核记下原因", run.failed("Agent type 'late' not found") and "fail 01-a" in log and "not found" in log, log)
+    run = run_session(d, {
+        "main": step,
+        "01-a": [lambda b: tool("Write", file_path=f"{prompt_field(b, '工作区')}/a.md", content="A\n")],
+        "zz-merge": [tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
+    }, {"01-a": result_block("01-a", ["a.md"]), "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])})
+    log = read(f"{d}/.agent-team/log.md") or ""
+    if healthy(run):
+        check("新会话接着做完", "done 01-a" in log, log)
+
+
+def test_crashed_agent():
+    """agent 中途 API 出错：主会话只管运行 next，失败已经由 hook 记下，直接重派。前台、后台各一次。
+
+    顺带验证 auto-apply：校验通过后 accept 不用授权就生效。"""
+    for background in (True, False):
+        d = project("content", {"writer": "content/**"}, policy="auto-apply")
+        task(d, "01-a", "writer")
+
+        def flaky(body):  # 运行时会重试几次请求，所以第一次尝试里一直出错；重派的提示词里带着上次的原因
+            if "模拟的 API 错误" not in text_of(body["messages"][0]["content"]):
+                raise ApiError("模拟的 API 错误")
+            return tool("Write", file_path=f"{prompt_field(body, '工作区')}/content/a.md", content="A\n")
+        run = run_session(d, {
+            "main": pilot("accept", run_in_background=background), "01-a": [flaky],
+            "zz-merge": [tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
+        }, {"01-a": result_block("01-a", ["content/a.md"]), "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])},
+            allow=("Agent",))
+        log = read(f"{d}/.agent-team/log.md") or ""
+        if healthy(run):
+            check(f"{'后台' if background else '前台'}：记下原因，重派后完成", "fail 01-a attempt=1" in log and "模拟的 API 错误" in log
+                  and "done zz-merge" in log, log)
+            check("auto-apply：accept 免授权并生效", run.denials() == [] and read(f"{d}/content/a.md") == "A\n", run.denials())
 
 
 def test_command_permissions():
