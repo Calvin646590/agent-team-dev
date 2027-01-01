@@ -13,8 +13,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-    os.path.abspath(__file__)))), "agent-team")
+from harness import PLUGIN
 
 
 def find_claude():
@@ -40,8 +39,18 @@ def text_of(content):
     return "\n".join(parts)
 
 
+def script_name(body):
+    """这段对话走哪个剧本：提示词里的 [[script:NAME]]，或内核派发的子任务 id。返回 (名字, 起始消息序号)。"""
+    for i, msg in enumerate(body["messages"]):
+        found = re.search(r"\[\[script:([\w-]+)\]\]|agent-team 子任务 ([\w.-]+)：", text_of(msg["content"])) \
+            if msg["role"] == "user" else None
+        if found:
+            return found.group(1) or found.group(2), i
+    return None, 0
+
+
 class MockModel:
-    """提示词里的 [[script:NAME]] 指向 scripts[NAME]：一组步骤，每个工具轮次走一步。
+    """按剧本回答：scripts[名字] 是一组步骤，每个工具轮次走一步。名字见 script_name。
 
     步骤可以是 tool(...)、tool(...) 的列表（同一条消息并发），或返回前两者的函数（入参为请求体）。
     剧本走完后回复 finals.get(NAME, "done")；finals 的值也可以是返回文本的函数。
@@ -96,21 +105,18 @@ class MockModel:
 
     def answer(self, body):
         calls, final = [], "done"
-        for i, msg in enumerate(body["messages"]):
-            found = re.search(r"\[\[script:([\w-]+)\]\]", text_of(msg["content"])) if msg["role"] == "user" else None
-            if not found:
-                continue
-            name = found.group(1)
-            rounds = sum(1 for m in body["messages"][i:] if m["role"] == "assistant"
+        name, start = script_name(body)
+        if name:
+            rounds = sum(1 for m in body["messages"][start:] if m["role"] == "assistant"
                          and isinstance(m["content"], list)
                          and any(b.get("type") == "tool_use" for b in m["content"]))
             steps = self.scripts[name]
             step = steps[rounds] if rounds < len(steps) else None
             step = step(body) if callable(step) else step
             calls = [] if step is None else step if isinstance(step, list) else [step]
-            final = self.finals.get(name, "done")
-            final = final(body) if callable(final) else final
-            break
+            if not calls:
+                final = self.finals.get(name, "done")
+                final = final(body) if callable(final) else final
         with self.lock:
             self.requests.append(body)
             base = self.count
@@ -154,9 +160,13 @@ class Run:
     def init(self):
         return next(e for e in self.events if e.get("subtype") == "init")
 
-    def sent(self, needle):
-        """needle 是否出现在发给模型的任何消息里。"""
-        return any(needle in text_of(m["content"]) for r in self.requests for m in r["messages"])
+    def sent(self, needle, to=None):
+        """needle 是否出现在发给模型的消息里；to 限定某个剧本 / 子任务。"""
+        return any(needle in text_of(m["content"]) for r in self.requests if to in (None, script_name(r)[0])
+                   for m in r["messages"])
+
+    def denials(self):
+        return self.events[-1].get("permission_denials")
 
     def failed(self, needle):
         return any(err and needle in text for err, text in self.results)

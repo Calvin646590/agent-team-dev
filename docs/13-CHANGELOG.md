@@ -4,6 +4,34 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 
 ---
 
+## [0.2.0] — 2027-01-01
+
+调度从提示词变成代码。升级前请先把进行中的一轮 accept 或 reject 掉：旧任务文件的状态不保证能接上。
+
+### Added
+- **`scripts/dag.py` 调度内核**（ADR-0056）：依赖、并发、重试、隔离、产出核验、合并、accept / reject 全部由代码决定，主会话只需反复运行 `next` 并照做
+- **`hooks/task-lifecycle.py`**：拦下与内核不一致的派发；worktree 启动时同步到整合分支；agent 结束时自动收回结果，缺失或失实先退回一次
+- **fork 工作区守卫**（ADR-0057）：directory-fork 任务的 agent 直接改主工作区会被拦下
+- **Bash 写入复核**（ADR-0057）：strict 模式下，合并前按 git 里的真实改动检查范围，`sed -i` / `>` 之类不再是漏网之鱼
+
+### Fixed
+- 仓库有远端时，下游 worktree 看不到上游成果（Claude Code 从 origin 的默认分支建 worktree）
+- development 下 agent 无法写回任务文件，状态只能靠主会话转述
+- 隔离留痕把被拒绝的写入也记成了证据：两个留痕 hook 从 PreToolUse 移到 PostToolUse
+- worktree 留痕会在没用 agent-team 的仓库里建 `.agent-team/`
+
+### Changed
+- scheduler skill 从 223 行减到 61 行；四个提示词都改成"照内核输出做"，不再要求模型自己推算
+- 任务文件只需手写 `id` / `title` / `owner` / `depends_on` 和说明
+- accept / reject 后，本轮任务记录归档到 `.agent-team/history/<时间>/`
+
+### 验证套件（agent-team-dev）
+- `test_dag.py`：内核自测；`test_runtime.py`：真实 Claude Code 运行时 + 本地假模型，不登录、不花钱
+- `verify_mechanism.py` 修正判断相反的快照检查：此前真实快照会被判为造假，伪造的证据反而能通过
+- `verify.py`：依赖没装、测试没跑不再算通过；能核对归档轮次的交付物
+
+---
+
 ## [0.1.15] — 2027-01-01
 
 ### Security

@@ -5,44 +5,17 @@
 退出码：全过 0；任一失败 1；找不到 Claude Code 可执行文件 77（跳过，不算通过）。"""
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 
-from runtime import PLUGIN, find_claude, run_session, tool
-
-TMP = os.path.realpath(tempfile.mkdtemp(prefix="agentteam_rt_"))
-fails = []
-
-
-def check(name, cond, detail=""):
-    print(("PASS " if cond else "FAIL ") + name + ("" if cond or not detail else f"\n     {detail}"))
-    if not cond:
-        fails.append(name)
-
-
-def write(path, text=""):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-
-
-def read(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except OSError:
-        return ""
+import harness
+from harness import PLUGIN, TMP, check, git, read, result_block, write
+from runtime import find_claude, run_session, text_of, tool
 
 
 def jsonl(path):
-    return [json.loads(line) for line in read(path).splitlines() if line.strip()]
-
-
-def git(cwd, *args):
-    return subprocess.run(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                          capture_output=True, text=True).stdout.strip()
+    return [json.loads(line) for line in (read(path) or "").splitlines() if line.strip()]
 
 
 def project(kind, agents):
@@ -121,20 +94,127 @@ def test_fork_and_snapshot():
               and read(f"{d}/.agent-team/snapshots/{session}/docs/a.md") == "原文")
 
 
-def main():
-    if not find_claude():
-        print("SKIP 找不到 Claude Code 可执行文件（设置 CLAUDE_BIN 或安装 claude）")
-        return 77
-    try:
-        names = sys.argv[1:] or [n for n in globals() if n.startswith("test_")]
-        for name in names:
-            print(f"■ {name}")
-            globals()[name]()
-    finally:
-        shutil.rmtree(TMP, ignore_errors=True)
-    print(f"\n{'失败: ' + '；'.join(fails) if fails else '真实运行时测试全过'}")
-    return 1 if fails else 0
+# ── 完整流程 ───────────────────────────────────────────────
+
+DAG = f'python3 "{PLUGIN}/scripts/dag.py"'
+
+
+def pilot(*then, **agent_options):
+    """主会话剧本：照 scheduler skill 的约定运行 next 并照做，到 present 后依次执行 then 里的命令。"""
+    then = list(then)
+
+    def step(body):
+        content = body["messages"][-1]["content"]
+        results = [text_of([b]) for b in content if b.get("type") == "tool_result"] if isinstance(content, list) else []
+        # 运行时会在输出后面附加提示，只解析开头的 JSON
+        answer = json.JSONDecoder().raw_decode(results[0])[0] if results and results[0].startswith("{") else {}
+        if answer.get("action") == "call_agent":
+            return [tool("Agent", **call, **agent_options) for call in answer["calls"]]
+        if answer.get("action") == "present" and then:
+            return tool("Bash", command=f"{DAG} {then.pop(0)}", description="收尾")
+        if answer or any("Async agent launched" in r for r in results):
+            return None  # 结束本轮，等完成通知
+        return tool("Bash", command=f"{DAG} next", description="推进")
+    return [step] * 60
+
+
+def task(d, task_id, owner, deps=()):
+    write(f"{d}/.agent-team/tasks/{task_id}.md",
+          f"---\nid: {task_id}\ntitle: 任务 {task_id}\nowner: {owner}\ndepends_on: [{', '.join(deps)}]\n---\n\n说明-{task_id}\n")
+
+
+def prompt_field(body, label):
+    """从内核生成的提示词里取一行的值。"""
+    text = text_of(body["messages"][0]["content"])
+    return next(line.split("：", 1)[1] for line in text.splitlines() if line.startswith(label))
+
+
+def test_development_flow():
+    """后台 agent + 有远端的仓库：派发、回收、合并、收尾；没有用户授权不能 accept，用户用斜杠命令 accept。"""
+    d = project("development", {"dev": "src/**", "qa": "test/**"})
+    origin = tempfile.mkdtemp(dir=TMP)
+    git(origin, "init", "-q", "--bare")
+    git(d, "remote", "add", "origin", origin)
+    git(d, "push", "-q", "-u", "origin", "main")
+    task(d, "01-a", "dev")
+    task(d, "02-b", "dev", ["01-a"])
+    task(d, "03-c", "qa", ["01-a"])
+    nagged = []
+
+    def forgetful(body):  # 第一次忘了给结果块
+        nagged.append(1)
+        return "做完了" if len(nagged) == 1 else result_block("03-c", ["test/c.txt"])
+    run = run_session(d, {
+        "main": [tool("Skill", skill="agent-team:scheduler"), *pilot("accept")],
+        "01-a": [lambda b: tool("Read", file_path=prompt_field(b, "任务说明")),
+                 tool("Write", file_path="src/a.txt", content="上游内容\n")],
+        "02-b": [tool("Bash", command="cat src/a.txt", description="看上游"),
+                 tool("Write", file_path="src/b.txt", content="B\n")],
+        "03-c": [tool("Write", file_path="test/c.txt", content="C\n")],
+        "zz-merge": [lambda b: tool("Read", file_path=prompt_field(b, "任务说明")),
+                     tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
+    }, {"01-a": result_block("01-a", ["src/a.txt"]), "02-b": result_block("02-b", ["src/b.txt"]), "03-c": forgetful,
+        "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])}, allow=("Agent", "Skill", "Bash(cat *)"))
+    if not healthy(run):
+        return
+    log = read(f"{d}/.agent-team/log.md") or ""
+    denied = [x["tool_input"].get("command", x["tool_name"]) for x in run.denials()]
+    check("推进全程不需要授权，模型自行 accept 被权限系统拦下", denied == [f"{DAG} accept"], denied)
+    check("accept 之前 main 不变", git(d, "ls-tree", "-r", "--name-only", "main", "src") == "")
+    check("agent 能读到任务说明", run.sent("说明-01-a", to="01-a"))
+    check("下游 worktree 里有上游成果", run.sent("上游内容", to="02-b"))
+    check("忘了结果块 → 被退回并补上", run.sent("缺少结果块", to="03-c") and "report 03-c" in log, log)
+    check("收尾 agent 读到各任务回报", run.sent("src/b.txt", to="zz-merge"))
+    run = run_session(d, {"main": [tool("Bash", command=f"{DAG} accept", description="接受")]},
+                      prompt="/agent-team:agent-team accept [[script:main]]", allow=("Agent",))
+    check("用户用斜杠命令 accept → 放行", run.code == 0 and run.denials() == [], run.denials())
+    check("accept 后 main 有全部成果", git(d, "branch", "--show-current") == "main"
+          and [read(f"{d}/{f}") for f in ("src/a.txt", "src/b.txt", "test/c.txt")] == ["上游内容\n", "B\n", "C\n"], log)
+    check("worktree 与临时分支已清理", len(git(d, "worktree", "list").splitlines()) == 1
+          and git(d, "branch", "--format=%(refname:short)") == "main", git(d, "branch"))
+    check("隔离留痕保留", {r["file"] for r in jsonl(f"{d}/.agent-team/evidence/worktrees.jsonl")}
+          == {"src/a.txt", "src/b.txt", "test/c.txt"})
+
+
+def test_content_flow_from_command():
+    """从斜杠命令进入、前台 agent、directory-fork；agent 直接改主工作区会被拦。同一回合里用户命令的授权有效。"""
+    d = project("content", {"writer": "content/**"})
+    write(f"{d}/content/a.md", "旧稿\n")
+    task(d, "01-draft", "writer")
+
+    def in_fork(rel):
+        return lambda b: tool("Write", file_path=f"{prompt_field(b, '工作区')}/{rel}", content="新稿\n")
+    run = run_session(d, {
+        "main": pilot("accept", run_in_background=False),
+        "01-draft": [tool("Read", file_path=f"{d}/content/a.md"), tool("Write", file_path=f"{d}/content/a.md", content="越权\n"),
+                     lambda b: tool("Read", file_path=f"{prompt_field(b, '工作区')}/content/a.md"), in_fork("content/a.md")],
+        "zz-merge": [tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
+    }, {"01-draft": result_block("01-draft", ["content/a.md"]), "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])},
+        prompt="/agent-team:agent-team resume [[script:main]]", allow=("Agent", "Skill"))
+    if not healthy(run):
+        return
+    log = read(f"{d}/.agent-team/log.md") or ""
+    check("除了越权写入，没有别的权限被拒", [x["tool_name"] for x in run.denials()] in ([], ["Write"]), run.denials())
+    check("直接改主工作区被拦并指明去处", run.failed("请改写那里的副本"))
+    check("accept 覆盖主工作区并备份", read(f"{d}/content/a.md") == "新稿\n" and "accept →" in log
+          and any(read(os.path.join(b, "a.md")) == "旧稿\n" for b, _, files in os.walk(f"{d}/.agent-team/history")
+                  if "a.md" in files), log)
+
+
+def test_dispatch_guard():
+    """主会话没运行 next 就自行派发 → 被真实运行时拦下。"""
+    d = project("development", {"dev": "src/**"})
+    task(d, "01-a", "dev")
+    run = run_session(d, {"main": [tool("Agent", description="x", subagent_type="dev", isolation="worktree",
+                                        prompt=f"[[script:sub]] 做 {d}/.agent-team/tasks/01-a.md")],
+                          "sub": [tool("Write", file_path="src/a.txt", content="1")]})
+    if healthy(run):
+        check("自行派发被拦并说明原因", run.failed("没有启动"), run.results)
+        check("agent 没有运行", not run.sent("[[script:sub]]", to="sub"))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if not find_claude():
+        print("SKIP 找不到 Claude Code 可执行文件（设置 CLAUDE_BIN 或安装 claude）")
+        sys.exit(77)
+    sys.exit(harness.main())

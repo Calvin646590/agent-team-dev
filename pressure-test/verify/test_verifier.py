@@ -4,28 +4,15 @@ import contextlib
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 
+import harness
 import verify
 import verify_mechanism as vm
-
-TMP = os.path.realpath(tempfile.mkdtemp(prefix="verifier_"))
-fails = []
-
-
-def check(name, cond):
-    print(("PASS " if cond else "FAIL ") + name)
-    if not cond:
-        fails.append(name)
-
-
-def write(path, text=""):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+from harness import TMP, check, write
+from test_dag import Lab
 
 
 def fresh_root():
@@ -51,7 +38,7 @@ def run_hook(root):
     return f"{d}/.agent-team/snapshots/0b9d7c1e-5f7e-4d0a-9a53-1c2d3e4f5a6b"
 
 
-try:
+def test_snapshots():
     root = fresh_root()
     check("没有快照 → 通过", not snapshots_fail())
     snap = run_hook(root)
@@ -62,6 +49,8 @@ try:
     os.makedirs(f"{root}/team-onboard/.agent-team/snapshots/01-welcome-20260526T000000")
     check("空目录冒充快照（docs/16 的真实案例）→ 失败", snapshots_fail())
 
+
+def test_isolation_evidence():
     good = {"ts": "2027-01-01T14:45:28", "fork": "writer-01", "worktree": "agent-1", "file": "a.md"}
     for label, rel in (("fork", "travel-blog/.agent-team/evidence/forks.jsonl"),
                        ("worktree", "shape-calc/.agent-team/evidence/worktrees.jsonl")):
@@ -80,14 +69,35 @@ try:
         write(f"{root}/{rel}", json.dumps({**good, "ts": "2027-01-01T00:00:00"}) + "\n" + json.dumps(good) + "\n")
         check(f"{label}: 恰好零点的真实记录 → 不误报", not evidence_fails())
 
+
+def test_archived_round():
+    """accept 把任务记录归档到 history/；用真实内核产生归档，核对仍然有效。"""
+    lab = Lab("content", repo=f"{fresh_root()}/travel-blog")
+
+    def delivered():
+        return verify.verify_artifacts("content", verify.SCENARIOS["content"])
+    check("没有任务记录 → 失败", delivered()[1] != [])
+    lab.task("01-a", "writer")
+    lab.finish_all()
+    check("还没 accept，主工作区没有交付物 → 失败", delivered() == (0, ["[01-a] 缺文件: content/01-a.txt"]), delivered())
+    lab.dag("accept")
+    check("accept 后按归档核对 → 通过", delivered() == (1, []), delivered())
+    lab.task("02-b", "writer")
+    lab.finish_all()
+    lab.dag("reject")
+    check("被 reject 的轮次不算交付", delivered() == (1, []), delivered())
+    os.remove(f"{lab.root}/content/01-a.txt")
+    check("交付物后来没了 → 失败", delivered() == (0, ["[01-a] 缺文件: content/01-a.txt"]), delivered())
+
+
+def test_tests_not_run():
     root = fresh_root()
     os.makedirs(f"{root}/shape-calc")
-    sys.argv = ["verify.py", "development"]
+    sys.argv[1:] = ["development"]
     with contextlib.redirect_stdout(io.StringIO()):
         code = verify.main()
     check("依赖没装、测试没跑 → 不能算通过", code == 1)
-finally:
-    shutil.rmtree(TMP, ignore_errors=True)
-for f in fails:
-    print("失败:", f)
-sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    sys.exit(harness.main())

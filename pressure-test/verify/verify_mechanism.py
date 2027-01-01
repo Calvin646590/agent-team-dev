@@ -19,6 +19,7 @@ import os
 import re
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 PT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -135,29 +136,27 @@ def check_log_authenticity(scenario, project_dir):
     return [ok(f"{scenario}: log.md 含 {real_ts} 条真实秒级时间戳")]
 
 
-def run_selftest(path, label):
-    """跑一个 hook 自测脚本，返回 (fail_bool, line)。"""
-    if not os.path.isfile(path):
-        return True, bad(f"{label}: 缺自测脚本 {os.path.basename(path)}")
+# 脚本名 → 它证明了什么
+SELFTESTS = {
+    "test_dag.py": "调度内核：依赖、并发、重试、核验、合并、accept / reject",
+    "test_files_scope_hook.py": "strict 写入范围守卫",
+    "test_hook_security.py": "hook 安全回归：绕过、越权写入、误拦",
+    "test_fork_evidence_hook.py": "directory-fork 隔离留痕",
+    "test_worktree_evidence_hook.py": "git-worktree 隔离留痕",
+    "test_verifier.py": "校验器自身：真证据须通过，假证据须变红",
+}
+
+
+def run_selftest(script):
+    """返回 (fail_bool, line)。"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), script)
     try:
-        r = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=60)
+        r = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=180)
     except Exception as e:
-        return True, bad(f"{label}: 自测无法运行: {e}")
+        return True, bad(f"{SELFTESTS[script]}（{script} 无法运行: {e}）")
     if r.returncode == 0:
-        return False, ok(f"{label}: 自测通过（exit 0）")
-    return True, bad(f"{label}: 自测失败 exit={r.returncode}\n{r.stdout.strip()}")
-
-
-SCOPE_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "test_files_scope_hook.py")
-FORKEV_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                               "test_fork_evidence_hook.py")
-SECURITY_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 "test_hook_security.py")
-VERIFIER_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 "test_verifier.py")
-WTEV_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "test_worktree_evidence_hook.py")
+        return False, ok(f"{SELFTESTS[script]}（{script}）")
+    return True, bad(f"{SELFTESTS[script]}（{script} exit={r.returncode}）\n{r.stdout.strip()}\n{r.stderr.strip()}")
 
 
 def check_existing_evidence():
@@ -193,40 +192,17 @@ def main():
     any_fail = any_fail or fail
     print()
 
-    print(f"{B}■ strict 文件域强制（真实 hook 代码，含 worktree/子目录 fail-open 修复）{X}")
-    fail, line = run_selftest(SCOPE_SELFTEST, "files-scope-guard")
-    print("  " + line)
-    any_fail = any_fail or fail
-    print()
-
-    print(f"{B}■ directory-fork 运行时证据（方案二：留痕使 fork 隔离可后验）{X}")
-    fail, line = run_selftest(FORKEV_SELFTEST, "fork-evidence-guard")
-    print("  " + line)
-    any_fail = any_fail or fail
-    print()
-
-    print(f"{B}■ git-worktree 运行时证据（方案二·收尾：留痕使 worktree 隔离可后验）{X}")
-    fail, line = run_selftest(WTEV_SELFTEST, "worktree-evidence-guard")
-    print("  " + line)
-    any_fail = any_fail or fail
+    print(f"{B}■ 代码强制层自测（退出码裁决）{X}")
+    with ThreadPoolExecutor() as pool:
+        for fail, line in pool.map(run_selftest, SELFTESTS):
+            print("  " + line)
+            any_fail = any_fail or fail
     print()
 
     print(f"{B}■ 已有隔离证据对账{X}")
     fail, lines = check_existing_evidence()
     for l in lines:
         print("  " + l)
-    any_fail = any_fail or fail
-    print()
-
-    print(f"{B}■ 校验器自测（真证据须通过，假证据须变红）{X}")
-    fail, line = run_selftest(VERIFIER_SELFTEST, "verifier")
-    print("  " + line)
-    any_fail = any_fail or fail
-    print()
-
-    print(f"{B}■ hook 安全回归（绕过 / 越权写入 / 误拦）{X}")
-    fail, line = run_selftest(SECURITY_SELFTEST, "hook-security")
-    print("  " + line)
     any_fail = any_fail or fail
     print()
 
@@ -237,10 +213,8 @@ def main():
             print("  " + l)
     print()
 
-    print(f"{B}■ 隔离机制可后验性总览{X}")
-    print("  " + ok("office 写前快照、directory-fork、git-worktree —— 三种隔离均有真实 hook 留痕，可后验"))
-    print("  " + warn("仅剩 DAG 调度/Wave 并发/死锁检测仍是 LLM 心算（prompt 驱动本质，无法代码强制）—— "
-                      "靠每轮重读 index.md + 本套件事后兜底，已诚实记录于 docs/16，非遗漏"))
+    print(f"{B}■ 边界{X}")
+    print("  " + warn("任务怎么拆、派谁、产物内容好不好，仍取决于模型；本套件只证明流程和隔离由代码保证"))
     print()
 
     if any_fail:

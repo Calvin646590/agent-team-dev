@@ -28,11 +28,9 @@ scheduling: dag                    # dag | parallel-force
 files_scope_enforcement: advisory  # advisory | strict
 none_concurrency: serial           # serial | file-parallel  (仅 isolation=none 生效)
 
-# ── 失败重试（可选，Scheduler 用，ADR-0035）──
+# ── 失败重试（可选）──
 retry:
-  max_attempts: 3
-  base_seconds: 5
-  timeout_minutes: 10
+  max_attempts: 3                  # 每个任务最多尝试几次
 
 # ── 派生规则（必填至少一条兜底）──
 derivation_rules:

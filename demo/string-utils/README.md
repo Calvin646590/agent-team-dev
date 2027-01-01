@@ -27,8 +27,6 @@ files_scope_enforcement: advisory  # advisory | strict（改 strict 可激活 pe
 
 retry:
   max_attempts: 3
-  base_seconds: 5
-  timeout_minutes: 10
 
 derivation_rules:
   - pattern: "实现|函数|功能|feature|逻辑"

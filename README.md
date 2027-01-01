@@ -4,7 +4,8 @@
 
 ## 当前状态
 
-🟢 **端到端 demo 跑通（development）** · R-8 可治（强制显式入口下框架完整 engage：DAG/worktree/Merger/待审 diff 全真实生效）；R-1 中等任务可控、R-2 调度可靠（4 节点 DAG）。剩 slash command 注册 + plugin subagent 调用 2 个 follow-up，及大任务压测
+🟢 **v0.2.0**（2027-01-01）：调度从提示词变成代码（ADR-0056 / 0057），4 种场景都有自动测试，并在真实 Claude Code 运行时里从派发走到 accept。
+一条命令看结果：`bash pressure-test/verify/run-all.sh`，退出码 0 才算通过。**尚未验证**：v0.2.0 在真实模型下的表现（自动测试用的是本地假模型）
 
 **关键里程碑**：
 - [x] 项目愿景与边界 (00)
@@ -26,7 +27,9 @@
 - [x] R-8 应对 —— 加 `/team start` 强制入口（plugin v0.1.1）+ 换难任务 + demo 重置基线
 - [x] 第十六轮 端到端 demo 跑通 —— Run1 自然语言被绕过（R-8）；Run2 **粘贴强制指令后框架完整跑通**：复杂度闸门→DAG（01→02→{03,04}）→worktree 同步→Merger→main 不动给待审 diff，9/9 绿。**R-8 可治（ADR-0044）**；R-1 主会话编排 ~20-30k 可控、R-2 调度可靠
 - [x] 第十七轮 收尾审查 + follow-up #1 ✅ —— 5 项文档修复；/team slash command 通过 `~/.claude/commands/` 注册成功（ADR-0045）
-- [ ] **下一步**：① 修 plugin subagent（merger/req-gatherer）bare-name 调用 ② 大任务压测 R-1/R-2 →（过了）4 场景铺开。详见 [docs/10](docs/10-单场景demo运行手册.md) follow-up
+- [x] 压测与 4 场景铺开（2026-05-26，[14](docs/14-场景实测报告.md)）→ 诚实复审与机器校验（2026-05-29，[16](docs/16-诚实复审报告-Opus.md)）
+- [x] v0.1.15 安全修复、v0.2.0 调度内核（2027-01-01，[CHANGELOG](docs/13-CHANGELOG.md)）
+- [ ] **下一步**：登录真实模型，用 v0.2.0 重跑压测项目
 
 ## 文档导航
 
@@ -43,7 +46,12 @@
 | [docs/08-README模板与init命令.md](docs/08-README模板与init命令.md) | team-config 模板 + `.claude/agents/` 骨架 + `/team init` 设计 |
 | [docs/09-高级审查与风险登记.md](docs/09-高级审查与风险登记.md) | 编码前资深复盘 + 风险登记 R-1~R-7 + 解决路线 |
 | [docs/10-单场景demo运行手册.md](docs/10-单场景demo运行手册.md) | development demo 安装/触发/观察 R-1/R-2 指标 |
-| [agent-team/](agent-team/) | **真 plugin 源码**（3 skill + 2 subagent + strict hook）→ 打包 `agent-team.zip` |
+| [docs/12-压测运行手册-shape-calc.md](docs/12-压测运行手册-shape-calc.md) | development 大任务压测 |
+| [docs/13-CHANGELOG.md](docs/13-CHANGELOG.md) | 版本历史 |
+| [docs/14-场景实测报告.md](docs/14-场景实测报告.md) | 4 场景实测与置信度 |
+| [docs/16-诚实复审报告-Opus.md](docs/16-诚实复审报告-Opus.md) | 哪些是真的、哪些曾被夸大、修到了哪一步（代码审查见 11 / 15） |
+| [pressure-test/verify/](pressure-test/verify/) | 三层机器校验 |
+| [agent-team/](agent-team/) | **真 plugin 源码**（调度内核 + hooks + 3 skill + 2 subagent）→ 打包 `agent-team.zip` |
 | [demo/string-utils/](demo/string-utils/) | development demo 目标项目（git + team-config + 业务 agent） |
 
 ## 工作方式

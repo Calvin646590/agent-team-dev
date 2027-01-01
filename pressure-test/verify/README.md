@@ -4,9 +4,9 @@
 
 ## 为什么需要它
 
-这个项目是 prompt 驱动的——`scheduler`/`coordinator`/`merger` 都是给 LLM 的 markdown 指令，不是强制引擎。
+v0.2.0 之前，这个项目是 prompt 驱动的——`scheduler`/`coordinator`/`merger` 都是给 LLM 的 markdown 指令，不是强制引擎。
 因此跑测试的 LLM 完全可能**声称**"DAG 调度 + fork 隔离 + 写前快照都跑过了 ✅"，
-而实际上只是一次性把文件写出来、再编一段漂亮的 log。
+而实际上只是一次性把文件写出来、再编一段漂亮的 log。现在调度已是代码（ADR-0056），但"✅ 由退出码裁决"的规矩不变。
 
 诚实复审（docs/16）已用取证证明：**office 写前快照机制从未真正执行**
 （快照目录空、时间戳 `20260526T000000` 是 LLM 手打的占位符），
@@ -18,9 +18,10 @@
 
 | 脚本 | 查什么 | 当前结果 |
 |------|--------|---------|
-| `verify.py` | 各 task 声明的 `outputs` 是否真实存在且非空；development 真跑 `vitest` 看退出码 | ✅ exit 0 |
+| `verify.py` | 各 task 声明的 `outputs` 是否真实存在且非空（已 accept 的轮次按归档核对）；development 真跑 `vitest` 看退出码 | ✅ exit 0 |
 | `verify_mechanism.py` | 编排机制是否留下真实痕迹：跑下列全部自测，并把已有快照 / 隔离证据与磁盘对账 | ✅ exit 0 |
 | `test_runtime.py` | **真实 Claude Code 运行时**加载插件、派 subagent、触发 hook；模型由本地假模型代替，不登录、不花钱 | ✅ exit 0 |
+| `test_dag.py` | 调度内核自测：在真实 git 仓库上走完整流程，含并发回报、冲突、越界、造假、accept / reject | ✅ exit 0 |
 | `test_verifier.py` | 校验器自测：真证据必须通过，假证据必须变红 | ✅ exit 0 |
 | `test_office_snapshot_hook.py` | office 写前快照 hook 自测：真覆盖→真快照→真 ISO 时间戳 | ✅ exit 0 |
 | `test_files_scope_hook.py` | strict 文件域 hook 自测（含 cwd=子目录 fail-open 修复用例） | ✅ exit 0 |
@@ -42,6 +43,7 @@ bash pressure-test/verify/run-all.sh
 python3 pressure-test/verify/verify.py            # 全部场景交付物
 python3 pressure-test/verify/verify.py office content   # 指定场景
 python3 pressure-test/verify/verify_mechanism.py  # 机制防造假
+python3 pressure-test/verify/test_dag.py test_parallel_conflict  # 只跑某个用例
 ```
 
 ## 校验原则
