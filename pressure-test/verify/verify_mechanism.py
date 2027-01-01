@@ -153,7 +153,7 @@ def run_selftest(script):
     """返回 (fail_bool, line)。"""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), script)
     try:
-        r = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=180)
+        r = subprocess.run([sys.executable, path], capture_output=True, text=True, timeout=600)
     except Exception as e:
         return True, bad(f"{SELFTESTS[script]}（{script} 无法运行: {e}）")
     if r.returncode == 0:

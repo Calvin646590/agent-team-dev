@@ -46,7 +46,7 @@ python3 pressure-test/verify/verify_mechanism.py  # 机制防造假
 python3 pressure-test/verify/test_dag.py test_parallel_conflict  # 只跑某个用例
 ```
 
-两个仓库的 GitHub Actions（`.github/workflows/verify.yml`）跑的就是 `run-all.sh`，配对方式见 [docs/17](../../docs/17-迭代流程.md)。
+两个仓库的 GitHub Actions（`.github/workflows/verify.yml`）跑的就是 `run-all.sh`，配对方式见 [docs/17](../../docs/17-迭代流程.md)。Linux 不到 1 分钟，macOS 约 4 分钟。
 
 ## 校验原则
 

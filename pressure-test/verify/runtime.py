@@ -179,7 +179,7 @@ class Run:
         return any(err and needle in text for err, text in self.results)
 
 
-def claude(home, *args, cwd=None, timeout=60, **env):
+def claude(home, *args, cwd=None, timeout=180, **env):
     """运行 Claude Code。环境变量只保留必需项，用户目录换成 home，碰不到本机的真实配置。"""
     return subprocess.run(
         [find_claude(), *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,

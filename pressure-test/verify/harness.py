@@ -52,7 +52,8 @@ def main():
         if sys.argv[1:]:
             for name in sys.argv[1:]:
                 print(f"■ {name}", flush=True)
-                faulthandler.dump_traceback_later(60, exit=True)  # 卡住时给出堆栈，而不是一直等
+                # 卡住时给出堆栈，而不是一直等。GitHub 的 macOS 机器比开发机慢十几倍，时限要留足
+                faulthandler.dump_traceback_later(300, exit=True)
                 getattr(module, name)()
         else:
             names = [n for n in vars(module) if n.startswith("test_")]
