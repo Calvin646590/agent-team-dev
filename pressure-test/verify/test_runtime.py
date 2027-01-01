@@ -97,6 +97,7 @@ def test_fork_and_snapshot():
 # ── 完整流程 ───────────────────────────────────────────────
 
 DAG = f'python3 "{PLUGIN}/scripts/dag.py"'
+CLICK_ACCEPT = f"Bash({DAG} accept)"  # 代表用户在授权提示里点了允许
 
 
 def pilot(*then, **agent_options):
@@ -130,7 +131,7 @@ def prompt_field(body, label):
 
 
 def test_development_flow():
-    """后台 agent + 有远端的仓库：派发、回收、合并、收尾；没有用户授权不能 accept，用户用斜杠命令 accept。"""
+    """后台 agent + 有远端的仓库：派发、回收、合并、收尾，用户授权后 accept。"""
     d = project("development", {"dev": "src/**", "qa": "test/**"})
     origin = tempfile.mkdtemp(dir=TMP)
     git(origin, "init", "-q", "--bare")
@@ -158,16 +159,15 @@ def test_development_flow():
     if not healthy(run):
         return
     log = read(f"{d}/.agent-team/log.md") or ""
-    denied = [x["tool_input"].get("command", x["tool_name"]) for x in run.denials()]
-    check("推进全程不需要授权，模型自行 accept 被权限系统拦下", denied == [f"{DAG} accept"], denied)
+    check("推进全程不需要授权，模型自行 accept 被权限系统拦下", run.denials() == [f"{DAG} accept"], run.denials())
     check("accept 之前 main 不变", git(d, "ls-tree", "-r", "--name-only", "main", "src") == "")
     check("agent 能读到任务说明", run.sent("说明-01-a", to="01-a"))
     check("下游 worktree 里有上游成果", run.sent("上游内容", to="02-b"))
     check("忘了结果块 → 被退回并补上", run.sent("缺少结果块", to="03-c") and "report 03-c" in log, log)
     check("收尾 agent 读到各任务回报", run.sent("src/b.txt", to="zz-merge"))
     run = run_session(d, {"main": [tool("Bash", command=f"{DAG} accept", description="接受")]},
-                      prompt="/agent-team:agent-team accept [[script:main]]", allow=("Agent",))
-    check("用户用斜杠命令 accept → 放行", run.code == 0 and run.denials() == [], run.denials())
+                      prompt="/agent-team:agent-team accept [[script:main]]", allow=(CLICK_ACCEPT,))
+    check("用户授权后 accept 执行", run.code == 0 and run.denials() == [], run.denials())
     check("accept 后 main 有全部成果", git(d, "branch", "--show-current") == "main"
           and [read(f"{d}/{f}") for f in ("src/a.txt", "src/b.txt", "test/c.txt")] == ["上游内容\n", "B\n", "C\n"], log)
     check("worktree 与临时分支已清理", len(git(d, "worktree", "list").splitlines()) == 1
@@ -177,7 +177,7 @@ def test_development_flow():
 
 
 def test_content_flow_from_command():
-    """从斜杠命令进入、前台 agent、directory-fork；agent 直接改主工作区会被拦。同一回合里用户命令的授权有效。"""
+    """从斜杠命令进入、前台 agent、directory-fork；agent 直接改主工作区会被拦。"""
     d = project("content", {"writer": "content/**"})
     write(f"{d}/content/a.md", "旧稿\n")
     task(d, "01-draft", "writer")
@@ -190,15 +190,42 @@ def test_content_flow_from_command():
                      lambda b: tool("Read", file_path=f"{prompt_field(b, '工作区')}/content/a.md"), in_fork("content/a.md")],
         "zz-merge": [tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
     }, {"01-draft": result_block("01-draft", ["content/a.md"]), "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])},
-        prompt="/agent-team:agent-team resume [[script:main]]", allow=("Agent", "Skill"))
+        prompt="/agent-team:agent-team resume [[script:main]]", allow=(CLICK_ACCEPT,))
     if not healthy(run):
         return
     log = read(f"{d}/.agent-team/log.md") or ""
-    check("除了越权写入，没有别的权限被拒", [x["tool_name"] for x in run.denials()] in ([], ["Write"]), run.denials())
+    check("除了越权写入，没有别的权限被拒", run.denials() in ([], [f"{d}/content/a.md"]), run.denials())
     check("直接改主工作区被拦并指明去处", run.failed("请改写那里的副本"))
     check("accept 覆盖主工作区并备份", read(f"{d}/content/a.md") == "新稿\n" and "accept →" in log
           and any(read(os.path.join(b, "a.md")) == "旧稿\n" for b, _, files in os.walk(f"{d}/.agent-team/history")
                   if "a.md" in files), log)
+
+
+def test_command_permissions():
+    """斜杠命令只预授权自己的状态目录，其余照用户的权限设置来（这里是 default 模式，未授权即拒绝）。"""
+    d = project("development", {"dev": "src/**"})
+    run = run_session(d, {"main": [
+        tool("Write", file_path=f"{d}/.agent-team/tasks/01-a.md",
+             content="---\nid: 01-a\ntitle: 甲\nowner: dev\ndepends_on: []\n---\n\n说明\n"),
+        tool("Bash", command=f"{DAG} next", description="推进"),
+        tool("Bash", command=f"{DAG} skip 01-a", description="跳过"),
+        tool("Bash", command="touch hacked", description="别的命令"),
+        tool("Write", file_path=f"{d}/src/x.txt", content="1")]},
+        prompt="/agent-team:agent-team start [[script:main]]", allow=(), mode="default")
+    if healthy(run):
+        check("写任务文件、运行 next 不用授权", "start 01-a" in (read(f"{d}/.agent-team/log.md") or ""), run.results)
+        check("跳过任务、其他命令、项目文件都要授权",
+              run.denials() == [f"{DAG} skip 01-a", "touch hacked", f"{d}/src/x.txt"], run.denials())
+
+
+def test_agent_cannot_drive():
+    """子 agent 不能运行调度命令，即使用户放行了全部 Bash。"""
+    d = project("development", {"dev": "src/**"})
+    task(d, "01-a", "dev")
+    run = run_session(d, {"main": [tool("Agent", description="x", subagent_type="dev", prompt="[[script:sub]] 随便做点什么")],
+                          "sub": [tool("Bash", command=f"cd . && {DAG} skip 01-a", description="x")]})
+    if healthy(run):
+        check("子 agent 推进调度被拦", run.failed("调度由主会话推进") and not os.path.exists(f"{d}/.agent-team/log.md"), run.results)
 
 
 def test_dispatch_guard():

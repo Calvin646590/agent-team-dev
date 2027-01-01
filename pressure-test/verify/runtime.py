@@ -166,13 +166,16 @@ class Run:
                    for m in r["messages"])
 
     def denials(self):
-        return self.events[-1].get("permission_denials")
+        """没有授权而被拒的调用：命令或文件路径。"""
+        return [d["tool_input"].get("command") or d["tool_input"].get("file_path") or d["tool_name"]
+                for d in self.events[-1].get("permission_denials", [])]
 
     def failed(self, needle):
         return any(err and needle in text for err, text in self.results)
 
 
-def run_session(cwd, scripts, finals=None, prompt="[[script:main]]", allow=("Agent", "Skill", "Bash"), timeout=60):
+def run_session(cwd, scripts, finals=None, prompt="[[script:main]]", allow=("Agent", "Skill", "Bash"),
+                mode="acceptEdits", timeout=60):
     """在 cwd 里用真实运行时跑一次会话。环境变量只保留必需项，配置目录用临时的。"""
     model = MockModel(scripts, finals)
     home = tempfile.mkdtemp(prefix="agentteam_home_")
@@ -184,7 +187,7 @@ def run_session(cwd, scripts, finals=None, prompt="[[script:main]]", allow=("Age
         proc = subprocess.run(
             [find_claude(), "-p", prompt, "--model", "claude-haiku-4-5", "--output-format", "stream-json",
              "--verbose", "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence",
-             "--permission-mode", "acceptEdits", "--allowedTools", *allow, "--plugin-dir", PLUGIN],
+             "--permission-mode", mode, *(("--allowedTools", *allow) if allow else ()), "--plugin-dir", PLUGIN],
             cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
         return Run(proc, model)
     finally:

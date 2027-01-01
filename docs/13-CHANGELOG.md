@@ -13,6 +13,10 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 - **`hooks/task-lifecycle.py`**：拦下与内核不一致的派发；worktree 启动时同步到整合分支；agent 结束时自动收回结果，缺失或失实先退回一次
 - **fork 工作区守卫**（ADR-0057）：directory-fork 任务的 agent 直接改主工作区会被拦下
 - **Bash 写入复核**（ADR-0057）：strict 模式下，合并前按 git 里的真实改动检查范围，`sed -i` / `>` 之类不再是漏网之鱼
+- **识破空口完成**：声明的文件存在、但这次没有改过，会被退回
+- **保护 team-config**：agent 改 README 时弄丢或改动设置，会被退回
+- **`apply_policy: dry-run` 对所有场景生效**：accept 只结束本轮，不合并、不覆盖，成果留在整合分支或归档里
+- **放弃后能找回**：reject 把已完成的产出留在 `history/<时间>/discarded/`，删掉的分支把提交号记进 `log.md`
 
 ### Fixed
 - 仓库有远端时，下游 worktree 看不到上游成果（Claude Code 从 origin 的默认分支建 worktree）
@@ -24,6 +28,10 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 - scheduler skill 从 223 行减到 61 行；四个提示词都改成"照内核输出做"，不再要求模型自己推算
 - 任务文件只需手写 `id` / `title` / `owner` / `depends_on` 和说明
 - accept / reject 后，本轮任务记录归档到 `.agent-team/history/<时间>/`
+- 插件只自动放行 `dag.py next` / `fail`；斜杠命令不再预授权全部 `Bash` / `Write`；subagent 不能运行调度命令
+- team-config 写错（如 `apply_policy: dryrun`）直接报错，不再悄悄按缺省处理；office 缺省 `dry-run`
+- `.agent-team/` 首次创建时自带忽略全部内容的 `.gitignore`，快照和副本不会被误提交
+- `none_concurrency: file-parallel` 只在 strict 且写入范围不重叠时并发
 
 ### 验证套件（agent-team-dev）
 - `test_dag.py`：内核自测；`test_runtime.py`：真实 Claude Code 运行时 + 本地假模型，不登录、不花钱

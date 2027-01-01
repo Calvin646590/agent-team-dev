@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 import harness
 from harness import PLUGIN, TMP, check, git, read, result_block, write
@@ -51,12 +52,12 @@ class Agent:
 class Lab:
     AGENTS = {"dev": "src/**", "qa": "test/**", "writer": "content/**", "hr": "docs/**"}
 
-    def __init__(self, kind="development", config="", files=(), sub="", repo=None):
+    def __init__(self, kind="development", config="", files=(), sub="", repo=None, agents=None):
         self.repo = repo or tempfile.mkdtemp(dir=TMP)
         self.root = os.path.join(self.repo, sub) if sub else self.repo
         write(f"{self.root}/README.md", f"# demo\n\n## team-config\n```yaml\nkind: {kind}\n{config}\n```\n")
         write(f"{self.root}/.gitignore", ".agent-team/\n.claude/worktrees/\nnode_modules/\n")
-        for name, scope in self.AGENTS.items():
+        for name, scope in {**self.AGENTS, **(agents or {})}.items():
             write(f"{self.root}/.claude/agents/{name}.md",
                   f"---\nname: {name}\nfiles_scope:\n  write: [\"{scope}\"]\n---\n你是 {name}\n")
         for rel in files:
@@ -243,6 +244,31 @@ def test_scope_covers_bash():
         check("strict：越界删除也算", "README.md" in (retry.report("src/ok.txt") or ""))
 
 
+def test_scope_side_doors():
+    """strict 的两条旁路：把范围外的文件改名搬进来；暂存了却不声明。"""
+    strict = "files_scope_enforcement: strict"
+    lab = Lab(config=strict, files=["docs/secret.md"])
+    lab.task("01-a")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    os.makedirs(f"{agent.cwd}/src")
+    git(agent.cwd, "mv", "docs/secret.md", "src/secret.md")
+    agent.commit()
+    reason = agent.report("src/secret.md") or ""
+    check("改名搬走范围外的文件 → 算越界删除", "docs/secret.md" in reason, reason)
+
+    lab = Lab(config=strict)
+    lab.task("01-a")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    agent.write("src/ok.txt")
+    agent.write("evil.txt")
+    git(agent.cwd, "add", "-A")
+    check("暂存却没声明 → 退回", "evil.txt" in (agent.report("src/ok.txt") or ""))
+    agent.report("src/ok.txt", again=True)
+    result = lab.dag("next")
+    check("坚持不声明 → 只合并声明的文件", os.path.isfile(f"{lab.root}/src/ok.txt")
+          and not os.path.exists(f"{lab.root}/evil.txt") and result["finished"][0].get("undeclared") == ["evil.txt"], result)
+
+
 def test_uncommitted_outputs():
     lab = Lab()
     lab.task("01-a")
@@ -347,8 +373,8 @@ def test_rounds_in_same_second():
     """同一秒内结束两轮，归档不能撞名。"""
     class Frozen(dag.datetime):
         @classmethod
-        def now(cls):
-            return cls(2027, 1, 1, 12, 30, 45)
+        def now(cls, tz=None):
+            return cls(2027, 1, 1, 12, 30, 45, tzinfo=tz)
     dag.datetime = Frozen
     lab = Lab()
     closed = []
@@ -454,12 +480,6 @@ def test_retry_and_escalate():
     check("已完成的任务不能重置", "error" in lab.dag("retry", "02-b") and lab.get("02-b").status == "done")
     check("候选说明里标出跳过的任务", "已跳过" in lab.get("zz-merge").body)
 
-    lab = Lab()
-    lab.task("01-a")
-    lab.dag("next")
-    result = lab.dag("skip", "01-a")
-    check("全部跳过 → 没有 Merger，质量未知", result["action"] == "present" and result["quality"] == "unknown", result)
-
 
 def test_idempotent_next():
     lab = Lab()
@@ -501,20 +521,28 @@ def test_dispatch_guard():
 
 
 def test_step_approval():
-    """推进类命令免授权；accept / reject 和任何夹带都不放行。"""
+    """只有 next / fail 免授权；需要用户决定的命令和任何夹带都不放行，子 agent 一律拒绝。"""
     script = f"{PLUGIN}/scripts/dag.py"
 
     def approved(command, **extra):
-        out = lifecycle.approve_step({"tool_name": "Bash", "tool_input": {"command": command}, **extra})
+        out = lifecycle.approve_step({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": TMP, **extra})
         return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "allow"
-    for args in ("next", "retry 01-a 02-b", "skip 01-a", "assign 01-a dev", "fail 01-a '崩溃: $HOME 不展开'", 'fail 01-a "没有回报；超时"'):
+    for args in ("next", "fail 01-a '崩溃: $HOME 不展开'", 'fail 01-a "没有回报；超时"'):
         check(f"放行 {args}", approved(f'python3 "{script}" {args}'))
     check("路径不加引号也放行", approved(f"python3 {script} next"))
-    for args in ("accept", "accept --force", "reject", "next; rm -rf x", "next && id", "next > /etc/x", "next\nid", "skip $(id)",
+    for args in ("accept", "accept --force", "reject", "retry 01-a", "skip 01-a", "assign 01-a dev", "next; rm -rf x", "next && id", "next > /etc/x", "next\nid", "skip $(id)",
                  'fail 01-a "$(id)"', 'fail 01-a "`id`"', 'fail 01-a "a" "$(id)"', "fail 01-a 'a'$(id)", "skip 01-a|id"):
         check(f"不放行 {args!r}", not approved(f'python3 "{script}" {args}'))
     check("不放行别处的同名脚本", not approved('python3 "/tmp/scripts/dag.py" next') and not approved(f'cd /tmp && python3 "{script}" next'))
+    for policy, expected in (("require-review", False), ("auto-apply", True)):
+        root = Lab(config=f"apply_policy: {policy}").root
+        check(f"{policy}: accept 免授权 = {expected}", approved(f'python3 "{script}" accept', cwd=root) is expected
+              and not approved(f'python3 "{script}" accept --force', cwd=root))
     check("plan 模式不放行", not approved(f'python3 "{script}" next', permission_mode="plan"))
+    for args in ("next", "accept --force"):
+        out = lifecycle.approve_step({"tool_name": "Bash", "tool_input": {"command": f'cd /tmp; python3 "{script}" {args}'},
+                                      "agent_id": "a1", "agent_type": "dev"})
+        check(f"子 agent 运行 {args} → 拒绝", bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny", out)
 
 
 def test_definition_problems():
@@ -656,7 +684,7 @@ def test_fork_conflict_and_safety():
     result = lab.dag("next")
     retry = lab.launch(result["calls"][0])
     check("重试的 fork 里是对方版本", read(f"{retry.space}/content/x.md") == "甲\n" and lab.get("02-b").attempts == 2)
-    check("上一次的 fork 保留", any(".old-" in n for n in os.listdir(f"{lab.root}/.agent-team/forks")))
+    check("上一次的 fork 保留", retry.space != b.space and read(f"{b.space}/content/x.md") == "乙\n")
     retry.write("content/x.md", "甲乙\n")
     check("在对方版本上改 → 通过", retry.report("content/x.md") is None)
     lab.finish_all()
@@ -716,19 +744,361 @@ def test_office():
     lab.work(result)
     lab.finish_all()
     result = lab.dag("accept")
-    check("accept 交出外部动作清单", result.get("external_actions") == ["external-action: 给新人发欢迎邮件"]
-          and result["apply_policy"] == "dry-run" and os.path.isfile(f"{lab.root}/docs/mail.md"), result)
+    check("accept 交出外部动作清单，dry-run 下不执行", result.get("external_actions") == ["external-action: 给新人发欢迎邮件"]
+          and "不执行" in result["external_hint"] and os.path.isfile(f"{lab.root}/docs/mail.md"), result)
 
-    lab = Lab("office", "none_concurrency: file-parallel")
-    lab.task("01-a", "hr")
-    lab.task("02-b", "hr")
-    check("file-parallel 允许并发", ids(lab.dag("next")) == ["01-a", "02-b"])
     lab = Lab("content", "scheduling: parallel-force")
     lab.task("01-a", "writer")
     lab.task("02-b", "writer", ["01-a"])
     check("parallel-force 忽略依赖", ids(lab.dag("next")) == ["01-a", "02-b"])
     lab = Lab("nonsense")
     check("kind 无效 → 报错", "kind" in lab.dag("next")["error"])
+
+
+# ── 复查补漏 ───────────────────────────────────────────────
+
+
+def test_force_lists_all_reasons():
+    """--force 会一并越过所有拒绝理由，所以拒绝时必须一次说全。"""
+    lab = Lab("content", files=["content/x.md"])
+    lab.task("01-a", "writer")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    agent.write("content/x.md", "团队\n")
+    agent.report("content/x.md")
+    merger = lab.launch(lab.dag("next")["calls"][0])
+    merger.write(".agent-team/candidate.md", "有问题\n")
+    merger.report(".agent-team/candidate.md", quality="failed", notes=["缺章节"])
+    lab.dag("next")
+    write(f"{lab.root}/content/x.md", "用户中途改的\n")
+    error = lab.dag("accept").get("error", "")
+    check("质量不通过、会覆盖用户改动，两条都说明", "failed" in error and "content/x.md" in error, error)
+    result = lab.dag("accept", "--force")
+    check("用户确认后覆盖并备份", read(f"{lab.root}/content/x.md") == "团队\n"
+          and read(f"{result.get('backup')}/content/x.md") == "用户中途改的\n", result)
+
+
+def test_unchanged_outputs():
+    """把没动过的文件报成产出，等于声称做了没做的事。"""
+    for kind, owner, rel in (("development", "dev", "src/old.txt"), ("content", "writer", "content/old.txt"),
+                             ("office", "hr", "docs/old.txt")):
+        lab = Lab(kind, files=[rel])
+        lab.task("01-a", owner)
+        agent = lab.launch(lab.dag("next")["calls"][0])
+        reason = agent.report(rel)
+        check(f"{kind}: 没改却声明 → 退回", reason and rel in reason and "没有改动" in reason, reason)
+        agent.report(rel, again=True)
+        result = lab.dag("next")
+        check(f"{kind}: 坚持声明 → 记一次失败并重试", ids(result) == ["01-a"] and lab.get("01-a").attempts == 2, result)
+        agent = lab.launch(result["calls"][0]) if ids(result) == ["01-a"] else agent
+        agent.write(rel, "改过\n")
+        check(f"{kind}: 真改了 → 通过", agent.report(rel) is None)
+    lab = Lab(files=["src/old.txt"])
+    lab.task("01-a")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    agent.write("src/new.txt")
+    check("声明整个目录 → 只收改过的文件", agent.report("src") is None and lab.get("01-a").files == ["src/new.txt"],
+          lab.get("01-a").files)
+
+
+def test_merger_candidate():
+    lab = Lab(files=["package-lock.json"])
+    lab.task("01-a")
+    merger = lab.launch(lab.work(lab.dag("next"))["calls"][0])
+    reason = merger.report()
+    check("没写候选 → 退回", reason and "candidate.md" in reason, reason)
+    merger.write(".agent-team/candidate.md", "通过\n")
+    write(f"{lab.root}/package-lock.json", "npm install 改的\n")
+    reason = merger.report()
+    check("校验弄脏了主工作区 → 要求还原", reason and "package-lock.json" in reason, reason)
+    git(lab.root, "checkout", "-q", "--", "package-lock.json")
+    check("还原后通过", merger.report(again=True) is None)
+    check("候选就绪，产出固定是候选", lab.dag("next")["action"] == "present"
+          and lab.get("zz-merge").files == [".agent-team/candidate.md"], lab.get("zz-merge").files)
+    lab.task("02-b", deps=["01-a"])
+    merger = lab.launch(lab.work(lab.dag("next"))["calls"][0])
+    check("任务变化后重新收尾，旧候选不能冒充新的", "candidate.md" in (merger.report(".agent-team/candidate.md") or ""))
+
+
+def test_late_report_of_old_attempt():
+    """retry 时旧 agent 还活着：它之后的回报不能算到新的一次头上。"""
+    for kind, owner, rel in (("development", "dev", "src/a.txt"), ("content", "writer", "content/a.txt")):
+        lab = Lab(kind)
+        lab.task("01-a", owner)
+        old = lab.launch(lab.dag("next")["calls"][0])
+        new = lab.launch(lab.dag("retry", "01-a")["calls"][0])
+        check(f"{kind}: 两次尝试的工作区互不相干", old.space != new.space and os.path.isdir(old.space), old.space)
+        old.write(rel, "旧\n")
+        check(f"{kind}: 旧 agent 的回报被忽略", old.report(rel) is None and lab.get("01-a").quality == "pending")
+        new.write(rel, "新\n")
+        new.report(rel)
+        lab.finish_all()
+        lab.dag("accept")
+        check(f"{kind}: 采用新的一次", read(f"{lab.root}/{rel}") == "新\n", read(f"{lab.root}/{rel}"))
+
+
+def test_session_in_linked_worktree():
+    """用户在另一个 worktree 里开会话，不能串到主仓库正在进行的一轮。"""
+    lab = Lab()
+    lab.task("01-main")
+    lab.dag("next")
+    tree = f"{lab.repo}-side"
+    git(lab.repo, "worktree", "add", "-q", "-b", "side", tree, "main")
+    done = subprocess.run([sys.executable, f"{PLUGIN}/scripts/dag.py", "next"], cwd=tree, capture_output=True, text=True)
+    check("空的 worktree 会话 → 从拆任务开始", json.loads(done.stdout).get("action") == "plan", done.stdout)
+    os.environ["CLAUDE_PROJECT_DIR"] = tree  # 真实运行时给 hook 的就是会话目录
+    side = Lab(repo=tree)
+    side.task("01-side")
+    result = side.finish_all()
+    check("在 worktree 会话里照常跑完并合并到它的分支", result.get("action") == "present"
+          and side.dag("accept").get("merged_into") == "side" and os.path.isfile(f"{tree}/src/01-side.txt"), result)
+    check("主仓库那一轮没有被动过", lab.get("01-main").status == "in_progress")
+
+
+def test_unicode_names():
+    lab = Lab(files=["src/说明 一.txt"])
+    lab.task("01-a")
+    lab.task("02-b")
+    a, b = [lab.launch(c) for c in lab.dag("next")["calls"]]
+    a.write("src/说明 一.txt", "甲\n")
+    b.write("src/说明 一.txt", "乙\n")
+    a.report("src/说明 一.txt")
+    b.report("src/说明 一.txt")
+    result = lab.dag("next")
+    check("冲突提示里的中文文件名可读", "src/说明 一.txt" in result["calls"][0]["prompt"], result["calls"][0]["prompt"])
+    retry = lab.launch(result["calls"][0])
+    names = ["src/app/[id]/page.tsx", "src/:x.txt", "src/a*b.txt"]  # 在 git 路径参数里都有特殊含义
+    for name in names:
+        retry.write(name)
+    write(f"{retry.cwd}/src/app/i/page.tsx")
+    retry.report(*names, again=True)
+    result = lab.dag("next")
+    check("带通配符的文件名按字面处理", all(os.path.isfile(f"{lab.root}/{n}") for n in names)
+          and not os.path.exists(f"{lab.root}/src/app/i/page.tsx"), result)
+
+
+def test_commit_message_hook():
+    """仓库用 commitlint 之类的 commit-msg hook：约定式提交和 `Merge … into …` 放行，其余拒绝。"""
+    lab = Lab()
+    hook = f"{lab.root}/.git/hooks/commit-msg"
+    write(hook, "#!/bin/sh\nhead -1 \"$1\" | grep -qE '^(feat|fix|docs): |^Merge .+ into ' || { echo 不合规; exit 1; }\n")
+    os.chmod(hook, 0o755)
+    lab.task("01-a")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    agent.write("src/a.txt")
+    git(agent.cwd, "add", "-A")
+    git(agent.cwd, "commit", "-qm", "feat: a")
+    agent.report("src/a.txt")
+    result = lab.finish_all()
+    check("合并提交能通过", result.get("action") == "present" and lab.dag("accept").get("merged_into") == "main", result)
+
+
+def test_reject_keeps_a_way_back():
+    lab = Lab()
+    lab.task("01-a")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    check("agent 可能还在运行 → 先确认", "01-a" in lab.dag("reject").get("error", ""))
+    agent.write("src/a.txt")
+    agent.report("src/a.txt")
+    lab.finish_all()
+    tip = git(lab.root, "rev-parse", "HEAD")
+    lab.dag("reject")
+    check("丢弃的分支可以按提交号找回", tip in read(f"{lab.root}/.agent-team/log.md")
+          and git(lab.root, "cat-file", "-t", tip) == "commit")
+
+    lab = Lab("content")
+    lab.task("01-a", "writer")
+    lab.task("02-b", "writer")
+    first, _ = [lab.launch(c) for c in lab.dag("next")["calls"]]
+    first.write("content/a.md", "写好了\n")
+    first.report("content/a.md")
+    lab.dag("next")
+    check("中途放弃需要 --force", "02-b" in lab.dag("reject").get("error", ""))
+    result = lab.dag("reject", "--force")
+    check("放弃的产出归档，不直接删除", read(f"{result.get('history')}/discarded/content/a.md") == "写好了\n", result)
+
+
+def test_file_parallel():
+    """office 并发的前提（docs/02）：strict，且写入范围不重叠。"""
+    def started(config, *owners):
+        lab = Lab("office", f"none_concurrency: file-parallel\n{config}")
+        for i, owner in enumerate(owners):
+            lab.task(f"{i:02}-t", owner)
+        return len(ids(lab.dag("next")))
+    strict = "files_scope_enforcement: strict"
+    check("写入范围互不重叠 → 并发", started(strict, "hr", "qa", "dev") == 3)
+    check("范围相同的排队，其余并发", started(strict, "hr", "hr", "qa") == 2)
+    check("advisory 保证不了不重叠 → 依次", started("", "hr", "qa") == 1)
+
+
+def test_next_steps_surface():
+    lab = Lab()
+    lab.task("01-a")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    agent.write("src/a.txt")
+    agent.report("src/a.txt", next_steps=["补一份文档"])
+    result = lab.dag("next")
+    check("agent 的后续建议交给主会话", result["finished"][0].get("next_steps") == ["补一份文档"], result)
+
+
+def test_state_dir_ignored():
+    """.agent-team/ 里有快照和项目副本，默认不该被 git add -A 带走。"""
+    for tracked in (False, True):
+        lab = Lab()
+        write(f"{lab.root}/.gitignore", ".claude/worktrees/\n")
+        if tracked:
+            write(f"{lab.root}/.agent-team/evidence/worktrees.jsonl", "{}\n")
+        git(lab.root, "add", "-A")
+        git(lab.root, "commit", "-qm", "ignore")
+        lab.task("01-a")
+        lab.dag("next")
+        status = git(lab.root, "status", "--porcelain")
+        if tracked:
+            check("项目有意提交 .agent-team → 不干预", "tasks/" in status and not
+                  os.path.exists(f"{lab.root}/.agent-team/.gitignore"), status)
+        else:
+            check("默认被忽略", status == "", status)
+    lab = Lab("office", files=["docs/a.md"])
+    subprocess.run([sys.executable, f"{PLUGIN}/hooks/office-snapshot-guard.py"], text=True, check=True,
+                   input=json.dumps({"cwd": lab.root, "session_id": "s", "tool_input": {"file_path": "docs/a.md"}}))
+    check("快照先于内核创建目录时也一样", read(f"{lab.root}/.agent-team/.gitignore") == "*\n"
+          and read(f"{lab.root}/.agent-team/snapshots/s/docs/a.md") == "原文\n")
+
+
+def test_team_config_is_protected():
+    """改 README 是常见任务；弄丢或改动 team-config 会让整个项目认不出来，或者放松限制。"""
+    config = "files_scope_enforcement: strict\napply_policy: require-review"
+    for kind, owner in (("development", "doc"), ("content", "doc")):
+        lab = Lab(kind, config, agents={"doc": "README.md"})
+        lab.task("01-a", owner)
+        agent = lab.launch(lab.dag("next")["calls"][0])
+        original = read(f"{agent.space}/README.md")
+        for label, text in {"重写时弄丢": "# 新 README\n",
+                            "关掉 strict": original.replace("strict", "advisory"),
+                            "改成自动生效": original.replace("require-review", "auto-apply")}.items():
+            agent.write("README.md", text)
+            reason = agent.report("README.md") or ""
+            check(f"{kind}: {label} → 退回", "team-config" in reason, reason)
+        agent.write("README.md", original + "\n## 用法\n\n新增一节\n")
+        check(f"{kind}: 只改其他内容 → 通过", agent.report("README.md") is None)
+
+
+def test_config_values():
+    """设置写错不能静默变成缺省值，否则想要 strict / dry-run 的人得到的是更宽松的行为。"""
+    for config, word in (("apply_policy: dryrun", "apply_policy"), ("files_scope_enforcement: Strict", "files_scope_enforcement"),
+                         ("files_scope_enforcement: strict（见下）", "files_scope_enforcement"), ("scheduling: serial", "scheduling"),
+                         ("isolation: worktree", "isolation"), ("none_concurrency: 2", "none_concurrency")):
+        lab = Lab(config=config)
+        lab.task("01-a")
+        error = lab.dag("next").get("error", "")
+        check(f"{config} → 拒绝并指出可用的值", word in error and "/" in error, error)
+    lab = Lab("marketing")
+    check("未知 kind → 拒绝", "marketing" in lab.dag("next").get("error", ""))
+
+    def project(text):
+        root = tempfile.mkdtemp(dir=TMP)
+        write(f"{root}/README.md", text)
+        return dag.Project(root)
+    p = project("# demo\n\n## team-config\n```yaml\nkind: 'office'   # 办公\n```\n\n## 示例\n\n```yaml\nisolation: git-worktree\n"
+                "apply_policy: auto-apply\nfiles_scope_enforcement: strict\n```\n")
+    check("配置只取 team-config 代码块，不受后文示例影响", (p.isolation, p.strict) == ("none", False), (p.isolation, p.strict))
+    check("office 缺省 dry-run", p.apply_policy == "dry-run", p.apply_policy)
+    p = project("# demo\n\n用 agent-team 编排，设置见下面的 team-config。\n\n```bash\nnpm i\n```\n\n## team-config\n\n```yaml\nscheduling: dag\n"
+                "kind: content\nfiles_scope_enforcement: strict\n```\n")
+    check("前文提到 team-config、中间隔着别的代码块也能找到", (p.isolation, p.strict, p.apply_policy) == ("directory-fork", True, "require-review"))
+    p = project("# demo\n\n## team-config\n\nkind: development\nfiles_scope_enforcement: strict\n")
+    check("没写成代码块仍然生效", p.isolation == "git-worktree" and p.strict)
+
+
+def test_file_clock():
+    """文件时间的精度可能只有几毫秒（ext4），时钟也可能与系统不一致（WSL、网络盘）；先后判断不能因此出错。"""
+    class Shifted:
+        """时钟慢 5 分钟、精度 50 毫秒的文件系统。"""
+        def __getattr__(self, name):
+            real = getattr(os, name)
+            if name not in ("stat", "lstat", "fstat"):
+                return real
+
+            def stat(target):
+                st = real(target)
+                return types.SimpleNamespace(**{k: int((getattr(st, k) - 300) * 20) / 20 for k in ("st_mtime", "st_ctime")})
+            return stat
+    dag.os = Shifted()
+    try:
+        lab = Lab("content", files=["content/old.md", "content/same.md"])
+        lab.task("01-a", "writer")
+        lab.task("02-b", "writer")
+        first, second = (lab.launch(call) for call in lab.dag("next")["calls"])
+        first.write("content/old.md", "新\n")
+        reason = first.report("content/old.md")
+        check("刚写的文件算有改动，没动过的不算", reason is None, reason)
+        check("没动过的文件仍会被识破", "没有改动" in (second.report("content/same.md") or ""))
+        second.write("content/new.md")
+        second.report("content/new.md", again=True)
+        merger = lab.launch(lab.dag("next")["calls"][0])
+        merger.write(".agent-team/candidate.md")
+        merger.report(".agent-team/candidate.md")
+        lab.dag("next")
+        result = lab.dag("accept")
+        check("用户没改过的文件不会被当成改过", result.get("applied") == ["content/new.md", "content/old.md"], result)
+    finally:
+        dag.os = os
+
+
+def test_dry_run():
+    """apply_policy: dry-run —— accept 只结束本轮并保留成果，不合并、不覆盖。"""
+    lab = Lab(config="apply_policy: dry-run")
+    lab.task("01-a")
+    lab.finish_all()
+    result = lab.dag("accept")
+    branch = result.get("branch", "main")
+    check("development: main 不变，成果留在整合分支", "merged_into" not in result and git(lab.root, "branch", "--show-current") == "main"
+          and not os.path.exists(f"{lab.root}/src/01-a.txt") and branch.startswith("agent-team/integration-")
+          and git(lab.root, "show", f"{branch}:src/01-a.txt") == "01-a", result)
+    check("development: 任务的 worktree 已清理", len(git(lab.root, "worktree", "list").splitlines()) == 1 and "kept" not in result, result)
+    lab = Lab("content", "apply_policy: dry-run")
+    lab.task("01-a", "writer")
+    lab.finish_all()
+    result = lab.dag("accept")
+    check("content: 主工作区不变，成果留在归档里", "applied" not in result and not os.path.exists(f"{lab.root}/content")
+          and read(f"{result.get('outputs')}/content/01-a.txt") == "01-a\n", result)
+
+
+def test_reject_spares_unrelated_work():
+    """同类型的 agent 也可能在做和本轮无关的事，reject 不能删掉它的分支。"""
+    lab = Lab()
+    lab.task("01-a")
+    call = lab.dag("next")["calls"][0]
+    mine = lab.launch(call)
+    other = lab.launch({**call, "prompt": "顺手修个小问题"})
+    other.write("src/other.txt")
+    other.commit()
+    mine.write("src/a.txt")
+    mine.commit()
+    mine.report("src/a.txt")
+    result = lab.dag("reject")
+    check("无关 agent 的 worktree 和分支保留并报告", os.path.isfile(f"{other.cwd}/src/other.txt")
+          and result.get("kept") == [other.cwd] and not os.path.isdir(mine.cwd), result)
+
+
+def test_small_things():
+    lab = Lab()
+    lab.task("01-a")
+    write(f"{lab.root}/.agent-team/tasks/._01-a.md", "\0\0AppleDouble")
+    check("忽略 macOS 在外置磁盘上留下的 ._ 文件", ids(lab.dag("next")) == ["01-a"])
+    result = lab.dag("skip", "01-a")
+    check("全部跳过 → 不派 Merger，没有候选，提示结束本轮", result["action"] == "present" and "candidate" not in result
+          and "reject" in result["hint"] and not os.path.exists(lab.get("zz-merge").path), result)
+    check("全部跳过 → 没有东西可 accept", "error" in lab.dag("accept", "--force"))
+    started = lab.get("01-a").text("started_at")
+    check("时间带时区，不受夏令时影响", started.endswith("+00:00"), started)
+
+
+def test_hand_edited_status():
+    lab = Lab()
+    lab.task("01-a", extra="status: done\n")
+    lab.task("02-b", deps=["01-a"])
+    result = lab.dag("next")
+    check("手工标成 done → 不认", result["action"] == "fix" and "01-a" in result["problems"][0], result)
 
 
 if __name__ == "__main__":
