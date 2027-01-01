@@ -34,8 +34,5 @@ triggers:
 > Close-up of a steaming bowl of ramen at a traditional Tokyo restaurant, ...
 ```
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建的文件路径列表
-- `quality_gate.status`：`passed`（每篇至少 2 个 prompt）/ `failed`
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+每篇至少 2 个 prompt，才算 `passed`；否则填 `failed` 并写明原因。

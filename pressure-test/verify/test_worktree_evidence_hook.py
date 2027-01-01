@@ -8,6 +8,7 @@ git-worktree 运行时证据 hook 自测（诚实复审方案二·收尾 / ADR-0
   A 写入 worktree 内文件   → 主仓库 evidence/worktrees.jsonl 出现记录（branch/worktree/真实ts）
   B 写主工作树（非 worktree）→ 不留痕（.git 是目录，非 worktree）
   C `git worktree remove` 后 → 证据仍在主仓库（accept 清理带不走）
+  D 没用 agent-team 的项目   → 不在别人的仓库里留下 .agent-team/
 退出码：全过 0；任一失败 1；无 git 时跳过（exit 0，标注 SKIP）。
 """
 import sys, os, json, subprocess, tempfile, shutil, re
@@ -48,7 +49,7 @@ def main():
         git(["init", "-q"], main_root)
         git(["config", "user.email", "t@t.t"], main_root)
         git(["config", "user.name", "t"], main_root)
-        open(os.path.join(main_root, "seed.txt"), "w").write("seed")
+        open(os.path.join(main_root, "README.md"), "w").write("## team-config\nkind: development\n")
         git(["add", "-A"], main_root); git(["commit", "-qm", "init"], main_root)
         # 加一个 worktree（独立分支）
         r = git(["worktree", "add", "-q", "-b", "agent-team/dev-x", wt], main_root)
@@ -88,6 +89,17 @@ def main():
             print(G + "PASS" + RST + " C git worktree remove 后 → 证据仍在主仓库（清理带不走）")
         else:
             fails.append("C: worktree 移除后证据丢失")
+
+        # D: 没有 team-config 的仓库
+        os.remove(os.path.join(main_root, "README.md"))
+        shutil.rmtree(os.path.join(main_root, ".agent-team"))
+        git(["commit", "-qam", "no config"], main_root)
+        git(["worktree", "add", "-q", "-b", "plain", wt], main_root)
+        run_hook({"session_id": "s1", "cwd": wt, "tool_input": {"file_path": os.path.join(wt, "a.txt")}})
+        if os.path.exists(os.path.join(main_root, ".agent-team")):
+            fails.append("D: 没用 agent-team 的项目被写入了 .agent-team/")
+        else:
+            print(G + "PASS" + RST + " D 没用 agent-team 的项目 → 不留痕")
     finally:
         shutil.rmtree(main_root, ignore_errors=True)
         shutil.rmtree(wt, ignore_errors=True)

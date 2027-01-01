@@ -6,7 +6,7 @@ model: opus
 role: framework
 ---
 
-> ⚠️ **历史草稿**。实现已落 [`agent-team/agents/merger.md`](../../../agent-team/agents/merger.md)，以 plugin 文件为准，本文件不再同步更新。
+> ⚠️ **历史草稿**。实现已落 [`agent-team/agents/merger.md`](https://github.com/Calvin646590/agent-team/blob/main/agents/merger.md)，以 plugin 文件为准，本文件不再同步更新。
 > **形态：subagent**（ADR-0032）。Merger 是 subagent —— 它做的是"把产物合起来组装成候选"，**不派别人**，所以独立上下文即可。
 > 注意：`present()`（向用户展示）+ `apply()`（用户接受后真正应用）由主会话（Scheduler 阶段）按 apply_policy 执行，**Merger 只负责到 assemble + 冲突解决 + 产出 candidate**。
 

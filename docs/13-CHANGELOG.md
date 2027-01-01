@@ -4,6 +4,73 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 
 ---
 
+## [0.2.0] — 2027-01-01
+
+调度从提示词变成代码。升级前请先把进行中的一轮 accept 或 reject 掉：旧任务文件的状态不保证能接上。
+
+### Added
+- **可以直接从 GitHub 安装**：`/plugin marketplace add Calvin646590/agent-team`。此前 README 让人上传的 zip 并不存在
+- **`/agent-team:agent-team init`**：看一遍项目，提议场景、角色和写入范围，确认后写好配置和业务 agent
+- **`dag.py check`**：开工前一次查清配置、git 状态和 agent 定义；缺 `name` / `description` 的定义 Claude Code 不会加载，现在会指出来
+- **`scripts/dag.py` 调度内核**（ADR-0056）：依赖、并发、重试、隔离、产出核验、合并、accept / reject 全部由代码决定，主会话只需反复运行 `next` 并照做
+- **`hooks/task-lifecycle.py`**：拦下与内核不一致的派发；worktree 启动时同步到整合分支；agent 结束时自动收回结果，缺失或失实先退回一次
+- **fork 工作区守卫**（ADR-0057）：directory-fork 任务的 agent 直接改主工作区、或写别的任务的 fork，会被拦下；也不能再派一个会写文件的 agent 来绕过
+- **Bash 写入复核**（ADR-0057）：strict 模式下，合并前按 git 里的真实改动检查范围，`sed -i` / `>` 之类不再是漏网之鱼
+- **agent 出错自动处理**：没能启动、中途 API 出错、退回一次后仍不给结果，都自动记一次失败并带着原因重派，不会一直等一个已经不在的 agent
+- **识破空口完成**：声明的文件存在、但这次没有改过，会被退回
+- **保护设置和状态**：agent 改 README 时弄丢或改动 team-config，会被退回；直接改 `.agent-team/` 里的任务和状态文件，会被拦下
+- **`apply_policy: dry-run` 对所有场景生效**：accept 只结束本轮，不合并、不覆盖，成果留在整合分支或归档里
+- **放弃后能找回**：reject 把已完成的产出留在 `history/<时间>/discarded/`，删掉的分支把提交号记进 `log.md`
+
+### Fixed
+- 仓库有远端时，下游 worktree 看不到上游成果（Claude Code 从 origin 的默认分支建 worktree）
+- development 下 agent 无法写回任务文件，状态只能靠主会话转述
+- 隔离留痕把被拒绝的写入也记成了证据：两个留痕 hook 从 PreToolUse 移到 PostToolUse
+- worktree 留痕会在没用 agent-team 的仓库里建 `.agent-team/`
+
+### Changed
+- scheduler skill 从 223 行减到 61 行；四个提示词都改成"照内核输出做"，不再要求模型自己推算
+- 任务文件只需手写 `id` / `title` / `owner` / `depends_on` 和说明。**自己写的 agent 里如果有"完成后写回 task 文件"之类的要求，请删掉**：结果格式会在派发时附上
+- accept / reject 后，本轮任务记录归档到 `.agent-team/history/<时间>/`
+- 插件只自动放行 `dag.py next` / `fail` / `check`；斜杠命令不再预授权全部 `Bash` / `Write`；subagent 不能运行调度命令
+- team-config 写错（如 `apply_policy: dryrun`）直接报错，不再悄悄按缺省处理；office 缺省 `dry-run`
+- `.agent-team/` 首次创建时自带忽略全部内容的 `.gitignore`，快照和副本不会被误提交
+- `none_concurrency: file-parallel` 只在 strict 且写入范围不重叠时并发
+
+### 验证套件（agent-team-dev）
+- `test_dag.py`：内核自测；`test_runtime.py`：真实 Claude Code 运行时 + 本地假模型，不登录、不花钱
+- `verify_mechanism.py` 修正判断相反的快照检查：此前真实快照会被判为造假，伪造的证据反而能通过
+- `verify.py`：依赖没装、测试没跑不再算通过；能核对归档轮次的交付物
+- 两个仓库都有了 GitHub Actions：Linux 和 macOS、Python 3.9 和 3.14，跑同一套校验。CI 里第 3 层没运行算失败
+- 安装测试照 README 里的命令真装一次；门禁检查版本号与 CHANGELOG 一致
+- 逐一对照内核与真实运行时各自认得的 agent 定义；README 里的示例和 5 个示例项目也自动检查
+- demo 和压测项目的 15 个业务 agent 去掉过时的写回要求
+- 新增文档目录检查：`docs/` 有文件没列进 README、或相对链接失效，门禁会失败
+
+---
+
+## [0.1.15] — 2027-01-01
+
+### Security
+- **strict 守卫绕过**：修复符号链接逃逸、`write: []` / 标量 / 带注释列表被当作不限制、`"strict"` 带引号失效、agent 文件名 ≠ `name` 失效、`src/**/t.ts` 误匹配 `src/evilt.ts`、改 worktree / fork 副本里的 README 即可关闭 strict
+- **越权写入**：证据与快照 hook 不再跟随符号链接；`.git` 指针须通过 git 反向指针校验
+- **`hooks.json` 路径加引号**：插件路径含空格时 hook 无法启动并以退出码 2 误拦写入
+- shape-calc：vitest 1 → 5、@types/node 20 → 22，`npm audit` 9 → 0（vitest 5 要求 Node ≥ 22.12）
+
+### Fixed
+- strict 不再误拦 fork / worktree 内的合法写入和 task 文件写回
+- office 快照在 cwd 为子目录时不再漏拍
+- `verify_mechanism.py` 缺 `import json`，有 fork 证据时会误报"证据文件损坏"
+- demo `slugifyUnique` 可能返回重复 slug
+
+### Changed
+- README 写明强制层不覆盖 `Bash` 写入；overlay accept 前要求校验路径
+
+### Added
+- `hooks/_common.py`、`test_hook_security.py`（36 项安全回归）
+
+---
+
 ## [0.1.14] — 2026-05-30
 
 ### Added（诚实复审方案二·收尾：worktree 隔离留痕，UNVERIFIABLE 清空）

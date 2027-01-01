@@ -24,8 +24,5 @@ triggers:
 - 交叉验证数据一致性，发现矛盾时在文中标注
 - **不做** 原始调研和格式整合
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建的文件路径列表
-- `quality_gate.status`：`passed`（分析基于有效数据、结论有依据）/ `failed`
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+分析基于有效数据、结论有依据，才算 `passed`；否则填 `failed` 并写明原因。
