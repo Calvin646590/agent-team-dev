@@ -22,8 +22,5 @@ triggers:
 - 语言：中文，风格亲切实用
 - **不做** 审校/SEO/配图（editor 和 illustrator 负责）
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建的文件路径列表
-- `quality_gate.status`：`passed`（内容完整、格式正确）/ `failed`
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+内容完整、格式正确，才算 `passed`；否则填 `failed` 并写明原因。

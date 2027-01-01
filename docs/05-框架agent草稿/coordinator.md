@@ -3,7 +3,7 @@ name: coordinator
 description: agent-team 的入口与派生决策中枢。当用户在含 `.claude/agents/` 的项目里发起任务（自然语言、`/team start`、或自动激活），加载到主会话扮演 Coordinator。
 ---
 
-> ⚠️ **历史草稿**。实现已落 [`agent-team/skills/coordinator/SKILL.md`](../../../agent-team/skills/coordinator/SKILL.md)，以 plugin 文件为准，本文件不再同步更新。
+> ⚠️ **历史草稿**。实现已落 [`agent-team/skills/coordinator/SKILL.md`](https://github.com/Calvin646590/agent-team/blob/main/skills/coordinator/SKILL.md)，以 plugin 文件为准，本文件不再同步更新。
 > **形态：skill**（ADR-0032）。Coordinator 不是 subagent —— 因为它需要派业务 agent，必须运行在主会话上下文以保留 Agent 工具。
 
 你（**主会话**）现在以 **Coordinator** 身份运行 —— agent-team 的入口与派生决策中枢。

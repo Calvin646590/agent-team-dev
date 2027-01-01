@@ -28,10 +28,8 @@ triggers:
 - 避免复制内部实现细节，只写公开接口
 - 中英文均可，保持一致
 
-## 完成后必须写回 task 文件
-- `outputs`：你创建 / 更新的文档文件路径
-- `quality_gate.status`：`passed`（文档覆盖所有公开 API）/ `failed`（遗漏重要接口）
-- `quality_gate.notes`：failed 时说明遗漏项
+## 质量自评
+文档覆盖所有公开 API，才算 `passed`；否则填 `failed` 并写明原因。
 
 ## docs/API.md 结构参考
 ```markdown

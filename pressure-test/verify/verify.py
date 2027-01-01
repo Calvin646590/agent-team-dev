@@ -19,6 +19,7 @@ agent-team 场景产物机器校验器（诚实复审 item 1）。
 import sys
 import os
 import re
+import json
 import subprocess
 
 # 仓库内 pressure-test 根目录（本脚本位于 pressure-test/verify/）
@@ -80,20 +81,40 @@ def resolve_output_path(declared, project_dir):
     return os.path.join(project_dir, rel), rel
 
 
+def task_files(tasks_dir):
+    """业务任务文件。zz-merge 是收尾任务，产出的是给用户看的候选，不是交付物。"""
+    names = sorted(os.listdir(tasks_dir)) if os.path.isdir(tasks_dir) else []
+    return [os.path.join(tasks_dir, fn) for fn in names
+            if fn.endswith(".md") and fn not in ("index.md", "zz-merge.md")]
+
+
+def round_tasks(project_dir):
+    """要核对的那一轮：当前 tasks/；为空则取最近一次 accept 归档的（dag.py 把记录归档在 history/）。"""
+    state = os.path.join(project_dir, ".agent-team")
+    history = os.path.join(state, "history")
+    rounds = [state]
+    for name in sorted(os.listdir(history), reverse=True) if os.path.isdir(history) else []:
+        try:
+            with open(os.path.join(history, name, "run.json"), encoding="utf-8") as f:
+                if json.load(f).get("decision") == "accept":
+                    rounds.append(os.path.join(history, name))
+        except (OSError, ValueError):
+            pass  # 0.2.0 之前的 history 只有备份文件
+    return next(filter(None, (task_files(os.path.join(r, "tasks")) for r in rounds)), [])
+
+
 def verify_artifacts(name, cfg):
     """校验一个场景声明的全部 outputs 是否真实存在且非空。返回 (pass_count, fail_list)。"""
     project_dir = os.path.join(PT_ROOT, cfg["dir"])
-    tasks_dir = os.path.join(project_dir, ".agent-team", "tasks")
-    if not os.path.isdir(tasks_dir):
-        return 0, [f"缺 {cfg['dir']}/.agent-team/tasks/ —— 该场景没有可校验的任务记录"]
+    tasks = round_tasks(project_dir)
+    if not tasks:
+        return 0, [f"{cfg['dir']}/.agent-team/ 里没有可校验的任务记录"]
 
     declared = []  # (task_id, declared_path)
-    for fn in sorted(os.listdir(tasks_dir)):
-        if not fn.endswith(".md") or fn == "index.md":
-            continue
-        tp = os.path.join(tasks_dir, fn)
+    for tp in tasks:
         for out in parse_task_outputs(tp):
-            declared.append((fn[:-3], out))
+            if not out.startswith("external-action:"):  # 登记的外部动作，不是文件
+                declared.append((os.path.basename(tp)[:-3], out))
 
     if not declared:
         return 0, [f"{cfg['dir']}: 任务文件里没有任何 outputs 声明 —— 无法校验交付物"]
@@ -116,11 +137,11 @@ def verify_artifacts(name, cfg):
 
 
 def run_dev_tests(cfg):
-    """development 场景真跑 vitest，以退出码为准。返回 (ok_bool, detail)。"""
+    """development 场景真跑 vitest，以退出码为准。没跑成也算失败。返回 (ok_bool, detail)。"""
     project_dir = os.path.join(PT_ROOT, cfg["dir"])
     vitest = os.path.join(project_dir, "node_modules", ".bin", "vitest")
     if not os.path.exists(vitest):
-        return None, f"node_modules/.bin/vitest 不存在（未 npm install）—— 跳过真跑，仅校验源码文件存在"
+        return False, f"未安装依赖，测试没有跑（先执行 npm ci --prefix pressure-test/{cfg['dir']}）"
     try:
         r = subprocess.run([vitest, "run"], cwd=project_dir,
                            capture_output=True, text=True, timeout=180)
@@ -145,10 +166,9 @@ def main():
         cfg = SCENARIOS[name]
         print(f"{B}■ {name}{X}  ({cfg['dir']}, kind={cfg['kind']})")
 
-        tasks_dir = os.path.join(PT_ROOT, cfg["dir"], ".agent-team", "tasks")
-        if not os.path.isdir(tasks_dir) and cfg["run_tests"]:
+        if cfg["run_tests"] and not round_tasks(os.path.join(PT_ROOT, cfg["dir"])):
             # development：无 task 记录时以 vitest 为唯一门，交付物检查跳过
-            print("  " + warn("交付物: 无 .agent-team/tasks/ 记录 —— development 以下方 vitest 退出码为准"))
+            print("  " + warn("交付物: 无任务记录 —— development 以下方 vitest 退出码为准"))
         else:
             passed, failures = verify_artifacts(name, cfg)
             total = passed + len(failures)
@@ -162,13 +182,8 @@ def main():
 
         if cfg["run_tests"]:
             res, detail = run_dev_tests(cfg)
-            if res is True:
-                print("  " + ok(f"测试: {detail}"))
-            elif res is False:
-                any_fail = True
-                print("  " + bad(f"测试: {detail}"))
-            else:
-                print("  " + warn(f"测试: {detail}"))
+            any_fail = any_fail or not res
+            print("  " + (ok if res else bad)(f"测试: {detail}"))
         print()
 
     if any_fail:

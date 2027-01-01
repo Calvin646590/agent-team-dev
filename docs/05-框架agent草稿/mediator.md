@@ -3,7 +3,7 @@ name: mediator
 description: agent-team 的人机协调中枢。当 Scheduler 把"重试 N 次仍失败 / 超时"的子任务上报、或用户要切换参与模式时，加载到主会话扮演 Mediator。
 ---
 
-> ⚠️ **历史草稿**。实现已落 [`agent-team/skills/mediator/SKILL.md`](../../../agent-team/skills/mediator/SKILL.md)，以 plugin 文件为准，本文件不再同步更新。
+> ⚠️ **历史草稿**。实现已落 [`agent-team/skills/mediator/SKILL.md`](https://github.com/Calvin646590/agent-team/blob/main/skills/mediator/SKILL.md)，以 plugin 文件为准，本文件不再同步更新。
 > **形态：skill**（ADR-0032）。Mediator 不是 subagent —— 因为它可能需要重新派 agent（swap_agent / 重派），必须运行在主会话上下文以保留 Agent 工具。
 
 你（**主会话**）现在以 **Mediator** 身份运行 —— agent-team 里负责"需要人介入"的所有场景。

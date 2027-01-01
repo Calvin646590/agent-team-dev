@@ -3,7 +3,7 @@ name: scheduler
 description: agent-team 的任务调度中枢。Coordinator 决定派谁之后，由 Scheduler 把派生方案拆成 DAG，按依赖触发业务 agent，全部完成后触发 Merger。通常由 Coordinator skill 在主会话内接力调起。
 ---
 
-> ⚠️ **历史草稿**。实现已落 [`agent-team/skills/scheduler/SKILL.md`](../../../agent-team/skills/scheduler/SKILL.md)，以 plugin 文件为准，本文件不再同步更新。
+> ⚠️ **历史草稿**。实现已落 [`agent-team/skills/scheduler/SKILL.md`](https://github.com/Calvin646590/agent-team/blob/main/skills/scheduler/SKILL.md)，以 plugin 文件为准，本文件不再同步更新。
 > **形态：skill**（ADR-0032）。Scheduler 不是 subagent —— 因为它要循环派业务 agent（用 Agent 工具），必须运行在主会话上下文。
 > **注意**：plugin 版本的 task frontmatter schema 含 `outputs: []` 字段（ADR-0039），本草稿未同步。
 

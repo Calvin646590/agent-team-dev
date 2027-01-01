@@ -1,5 +1,7 @@
 # 单场景 demo 运行手册（development）
 
+> **这是 2026-05 首次 demo 的记录，步骤已不适用**：现在没有 zip，也不需要手动注册 `/team`。安装和用法见 [agent-team/README.md](https://github.com/Calvin646590/agent-team/blob/main/README.md)。
+
 > 阶段三端到端 demo。**第一目标已变**：第一次 demo（自然语言"用 team…"）发现框架被主会话绕过了（R-8）——没进 Coordinator/Scheduler、没 .agent-team、没 worktree、没 Merger，主会话自己并行派 agent 把活干了还撞了依赖竞态。
 > 所以本版改用 **`/team start` 强制入口**（plugin v0.1.1 新增 command），并换一个**真正需要协作的难任务**。
 > **首要观察**：框架到底进没进（见下方观察表第 0 行）。其次才是 R-1（上下文）/ R-2（调度可靠性）。

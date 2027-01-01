@@ -27,8 +27,5 @@ triggers:
 - 时间格式：`HH:MM - HH:MM 事项`
 - **不做** HR 文档和 IT 清单
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建的文件路径列表
-- `quality_gate.status`：`passed`（日程覆盖一周五天、衔接 HR/IT 清单）/ `failed`
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+日程覆盖一周五天、衔接 HR/IT 清单，才算 `passed`；否则填 `failed` 并写明原因。

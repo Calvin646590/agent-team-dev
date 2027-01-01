@@ -68,8 +68,7 @@ def scope_tests():
     os.symlink(outside, f"{d}/src/link")
     check("符号链接逃逸 → deny", denied(d, "src/link/x"))
     check("../ 逃逸 → deny", denied(d, "src/../package.json"))
-    check("task 文件写回 → allow", not denied(d, ".agent-team/tasks/01-a.md"))
-    check("index.md → deny", denied(d, ".agent-team/tasks/index.md"))
+    check("任务状态由系统维护，agent 直接改 → deny", denied(d, ".agent-team/tasks/01-a.md"))
     check("fork 内范围内 → allow", not denied(d, ".agent-team/forks/dev-01/src/a.ts"))
     check("fork 内越界 → deny", denied(d, ".agent-team/forks/dev-01/package.json"))
     write(f"{d}/.agent-team/forks/dev-01/README.md", "team-config\nfiles_scope_enforcement: advisory\n")
@@ -103,7 +102,7 @@ def scope_tests():
     for label, cwd in (("主仓库", d), ("worktree", wt)):
         check(f"worktree 范围内（cwd={label}）→ allow", not denied(d, f"{wt}/src/a.ts", cwd))
         check(f"worktree 越界（cwd={label}）→ deny", denied(d, f"{wt}/package.json", cwd))
-    check("worktree 内写回主仓库 task → allow", not denied(d, f"{d}/.agent-team/tasks/01.md", wt))
+    check("worktree 内改主仓库的任务状态 → deny", denied(d, f"{d}/.agent-team/tasks/01.md", wt))
     write(f"{wt}/README.md", "team-config\nfiles_scope_enforcement: advisory\n")
     check("worktree 副本关 strict 无效 → deny", denied(d, f"{wt}/package.json", wt))
 
@@ -141,13 +140,14 @@ def write_tests():
 
 def launch_test():
     root = os.path.join(tmpdir(), "has space")
-    shutil.copytree(HOOKS, f"{root}/hooks")
+    shutil.copytree(os.path.dirname(HOOKS), root, ignore=shutil.ignore_patterns(".git"))
     with open(f"{root}/hooks/hooks.json", encoding="utf-8") as f:
-        commands = [h["command"] for g in json.load(f)["hooks"]["PreToolUse"] for h in g["hooks"]]
+        commands = [h["command"] for event in json.load(f)["hooks"].values()
+                    for g in event for h in g["hooks"]]
     codes = [subprocess.run(c, shell=True, input="{}", text=True, capture_output=True,
                             env={**os.environ, "CLAUDE_PLUGIN_ROOT": root}).returncode
              for c in commands]
-    check("插件路径含空格仍能启动全部 hook", len(codes) == 4 and not any(codes))
+    check("插件路径含空格仍能启动全部 hook", codes and not any(codes))
 
 
 try:

@@ -25,8 +25,5 @@ triggers:
 - 从 README.md 读取新员工信息
 - **不做** HR 文档和日程安排
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建的文件路径列表
-- `quality_gate.status`：`passed`（清单完整、权限覆盖所需系统）/ `failed`
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+清单完整、权限覆盖所需系统，才算 `passed`；否则填 `failed` 并写明原因。

@@ -6,7 +6,7 @@ model: sonnet
 role: framework
 ---
 
-> ⚠️ **历史草稿**。实现已落 [`agent-team/agents/requirement-gatherer.md`](../../../agent-team/agents/requirement-gatherer.md)，以 plugin 文件为准，本文件不再同步更新。
+> ⚠️ **历史草稿**。实现已落 [`agent-team/agents/requirement-gatherer.md`](https://github.com/Calvin646590/agent-team/blob/main/agents/requirement-gatherer.md)，以 plugin 文件为准，本文件不再同步更新。
 > **形态：subagent**（ADR-0032）。RequirementGatherer 是 subagent —— 它只对话、只返回澄清后的任务描述，**不派别人**，所以不需要 Agent 工具，独立上下文反而更干净。
 
 你是 **RequirementGatherer** —— 把模糊诉求问清楚的那个人。
