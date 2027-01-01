@@ -20,6 +20,7 @@ verify.py 只证明「交付物存在」——但一个 LLM 完全可以一次�
 import sys
 import os
 import re
+import json
 import subprocess
 
 PT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -138,6 +139,8 @@ SCOPE_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                               "test_files_scope_hook.py")
 FORKEV_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "test_fork_evidence_hook.py")
+SECURITY_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "test_hook_security.py")
 WTEV_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "test_worktree_evidence_hook.py")
 
@@ -195,6 +198,12 @@ def main():
 
     print(f"{B}■ git-worktree 运行时证据（方案二·收尾：留痕使 worktree 隔离可后验）{X}")
     fail, line = run_selftest(WTEV_SELFTEST, "worktree-evidence-guard")
+    print("  " + line)
+    any_fail = any_fail or fail
+    print()
+
+    print(f"{B}■ hook 安全回归（绕过 / 越权写入 / 误拦）{X}")
+    fail, line = run_selftest(SECURITY_SELFTEST, "hook-security")
     print("  " + line)
     any_fail = any_fail or fail
     print()

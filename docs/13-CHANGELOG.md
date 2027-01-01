@@ -4,6 +4,28 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 
 ---
 
+## [0.1.15] — 2027-01-01
+
+### Security
+- **strict 守卫绕过**：修复符号链接逃逸、`write: []` / 标量 / 带注释列表被当作不限制、`"strict"` 带引号失效、agent 文件名 ≠ `name` 失效、`src/**/t.ts` 误匹配 `src/evilt.ts`、改 worktree / fork 副本里的 README 即可关闭 strict
+- **越权写入**：证据与快照 hook 不再跟随符号链接；`.git` 指针须通过 git 反向指针校验
+- **`hooks.json` 路径加引号**：插件路径含空格时 hook 无法启动并以退出码 2 误拦写入
+- shape-calc：vitest 1 → 5、@types/node 20 → 22，`npm audit` 9 → 0（vitest 5 要求 Node ≥ 22.12）
+
+### Fixed
+- strict 不再误拦 fork / worktree 内的合法写入和 task 文件写回
+- office 快照在 cwd 为子目录时不再漏拍
+- `verify_mechanism.py` 缺 `import json`，有 fork 证据时会误报"证据文件损坏"
+- demo `slugifyUnique` 可能返回重复 slug
+
+### Changed
+- README 写明强制层不覆盖 `Bash` 写入；overlay accept 前要求校验路径
+
+### Added
+- `hooks/_common.py`、`test_hook_security.py`（36 项安全回归）
+
+---
+
 ## [0.1.14] — 2026-05-30
 
 ### Added（诚实复审方案二·收尾：worktree 隔离留痕，UNVERIFIABLE 清空）

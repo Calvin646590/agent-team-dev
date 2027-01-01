@@ -42,18 +42,22 @@ function slugify(s) {
  * Slugify an array of strings, ensuring every resulting slug is unique.
  * Each element is passed through {@link slugify}. When a slug collides with
  * an earlier one, a numeric suffix is appended: the second occurrence gets
- * `-2`, the third `-3`, and so on.
+ * `-2`, the third `-3`, and so on, skipping suffixes that are already taken.
  * @param {string[]} strs
  * @returns {string[]}
  */
 function slugifyUnique(strs) {
   if (!Array.isArray(strs)) return strs;
-  const counts = Object.create(null);
+  const used = new Set();
+  const counts = new Map();
   return strs.map((s) => {
     const base = slugify(s);
-    const seen = counts[base] || 0;
-    counts[base] = seen + 1;
-    return seen === 0 ? base : base + '-' + (seen + 1);
+    let n = (counts.get(base) || 0) + 1;
+    let slug = n === 1 ? base : base + '-' + n;
+    while (used.has(slug)) slug = base + '-' + ++n;
+    counts.set(base, n);
+    used.add(slug);
+    return slug;
   });
 }
 

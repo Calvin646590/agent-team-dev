@@ -58,3 +58,8 @@ test('slugifyUnique: 边界 - 空数组与非数组', () => {
   assert.strictEqual(slugifyUnique('nope'), 'nope');
   assert.strictEqual(slugifyUnique(null), null);
 });
+
+test('slugifyUnique: 后缀与已有 slug 撞车时仍唯一', () => {
+  assert.deepStrictEqual(slugifyUnique(['a', 'a', 'a-2']), ['a', 'a-2', 'a-2-2']);
+  assert.deepStrictEqual(slugifyUnique(['a-2', 'a', 'a']), ['a-2', 'a', 'a-3']);
+});
