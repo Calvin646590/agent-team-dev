@@ -59,7 +59,7 @@ class Lab:
         write(f"{self.root}/.gitignore", ".agent-team/\n.claude/worktrees/\nnode_modules/\n")
         for name, scope in {**self.AGENTS, **(agents or {})}.items():
             write(f"{self.root}/.claude/agents/{name}.md",
-                  f"---\nname: {name}\nfiles_scope:\n  write: [\"{scope}\"]\n---\n你是 {name}\n")
+                  f"---\nname: {name}\ndescription: {name}\nfiles_scope:\n  write: [\"{scope}\"]\n---\n你是 {name}\n")
         for rel in files:
             write(f"{self.root}/{rel}", "原文\n")
         if kind == "development":
@@ -726,7 +726,8 @@ def test_fork_write_guard():
     agent.report("content/a.md")
     merge = lab.dag("next")
     lab.launch(merge["calls"][0])
-    check("Merger 可以写候选", not denied(f"{lab.root}/.agent-team/candidate.md", dag.MERGER))
+    check("Merger 可以写候选，不能改状态", not denied(f"{lab.root}/.agent-team/candidate.md", dag.MERGER)
+          and denied(f"{lab.root}/.agent-team/run.json", dag.MERGER))
 
 
 def test_office():
@@ -1042,6 +1043,68 @@ def test_file_clock():
         check("用户没改过的文件不会被当成改过", result.get("applied") == ["content/new.md", "content/old.md"], result)
     finally:
         dag.os = os
+
+
+def test_state_is_kept_by_kernel():
+    """旧写法的 agent 会自己把 status: done 写回任务文件，office 没有隔离，内核会以为状态被篡改而停下。"""
+    for kind, owner in (("office", "hr"), ("content", "writer")):
+        lab = Lab(kind)
+        lab.task("01-a", owner)
+        agent = lab.launch(lab.dag("next")["calls"][0])
+
+        def denied(target, **who):
+            payload = {"tool_input": {"file_path": target}, "cwd": lab.root, **who}
+            out = subprocess.run([sys.executable, SCOPE_GUARD], input=json.dumps(payload), capture_output=True, text=True).stdout
+            return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out else None
+        mine = {"agent_type": owner, "agent_id": agent.id}
+        reason = denied(lab.get("01-a").path, **mine) or ""
+        check(f"{kind}: agent 改任务文件 → 拦下并说明结果该写在哪", "结果块" in reason, reason)
+        check(f"{kind}: 本轮状态和快照也不能改",
+              all(denied(f"{lab.root}/.agent-team/{f}", **mine) for f in ("run.json", "snapshots/x/a.md")))
+        check(f"{kind}: 自己的产出照写", denied(f"{agent.space}/docs/a.md", **mine) is None)
+        check(f"{kind}: 主会话和没有任务的 agent 不受影响", denied(lab.get("01-a").path) is None
+              and denied(lab.get("01-a").path, agent_type="agent-team:requirement-gatherer", agent_id="x") is None)
+
+
+def test_check():
+    """开工前体检：把会在中途才暴露的配置问题提前、一次说清。"""
+    lab = Lab(config="files_scope_enforcement: strict\nderivation_rules:\n  - pattern: x\n    roles: [dev, qa, \"other:helper\"]\n"
+                     "  - pattern: y\n    roles:\n      - writer\n  - fallback: coordinator")
+    shutil.rmtree(f"{lab.root}/.agent-team", ignore_errors=True)
+    result = lab.dag("check")
+    check("正常项目没有问题，列出设置和各 agent 的写入范围", result.get("problems") == [] and result["isolation"] == "git-worktree"
+          and result["agents"]["dev"] == ["src/**"], result)
+    check("只读，不留下文件", not os.path.exists(f"{lab.root}/.agent-team"))
+    check("check 免授权", lifecycle.approve_step({"tool_input": {"command": f'python3 "{lifecycle.SCRIPT}" check'}, "cwd": lab.root}))
+
+    agents = f"{lab.root}/.claude/agents"
+    write(f"{agents}/noname.md", "---\ndescription: x\n---\n")
+    write(f"{agents}/nodesc.md", "---\nname: nodesc\ndescription:\ntools: [Read]\n---\n")
+    write(f"{agents}/folded.md", "---\nname: folded\ndescription:\n  写在下一行\n---\n")
+    write(f"{agents}/nofront.md", "你是谁\n")
+    os.remove(f"{agents}/qa.md")
+    write(f"{lab.root}/README.md", read(f"{lab.root}/README.md") + "\n改动\n")
+    problems = "\n".join(lab.dag("check").get("problems", []))
+    check("指出 Claude Code 不会加载的定义", all(n in problems for n in ("noname.md", "nodesc.md", "nofront.md"))
+          and "folded.md" not in problems, problems)
+    check("指出派生规则里不存在的角色", "qa" in problems and "writer" not in problems, problems)
+    check("指出未提交的改动", "README.md" in problems, problems)
+    lab.task("01-a", "nodesc")
+    git(lab.root, "checkout", "-q", "README.md")
+    result = lab.dag("next")
+    check("next 也不认不会被加载的 owner", result["action"] == "fix" and "nodesc" in result["problems"][0], result)
+
+    lab = Lab("content")
+    shutil.rmtree(f"{lab.root}/.claude")
+    result = lab.dag("check")
+    check("没有 agent → 指出并给出办法", any("init" in p for p in result["problems"]), result)
+    write(f"{lab.root}/README.md", "# 还没配置\n")
+    check("还没配置 → 指向 init", "init" in lab.dag("check").get("error", ""))
+    lab = Lab("development", repo=tempfile.mkdtemp(dir=TMP))
+    shutil.rmtree(f"{lab.root}/.git")
+    check("development 不在 git 仓库里 → 指出", any("git" in p for p in lab.dag("check")["problems"]))
+    lab = Lab(config="apply_policy: nope")
+    check("设置无效 → 报错", "apply_policy" in lab.dag("check").get("error", ""))
 
 
 def test_dry_run():

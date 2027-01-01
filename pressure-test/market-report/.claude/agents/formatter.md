@@ -25,8 +25,5 @@ triggers:
 - 统一术语、格式、引用风格
 - **不做** 原始调研和分析
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建的文件路径列表
-- `quality_gate.status`：`passed`（报告完整、格式统一、摘要已生成）/ `failed`
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+报告完整、格式统一、摘要已生成，才算 `passed`；否则填 `failed` 并写明原因。

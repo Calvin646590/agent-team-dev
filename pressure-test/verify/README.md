@@ -19,8 +19,8 @@ v0.2.0 之前，这个项目是 prompt 驱动的——`scheduler`/`coordinator`/
 | 脚本 | 查什么 | 当前结果 |
 |------|--------|---------|
 | `verify.py` | 各 task 声明的 `outputs` 是否真实存在且非空（已 accept 的轮次按归档核对）；development 真跑 `vitest` 看退出码 | ✅ exit 0 |
-| `verify_mechanism.py` | 编排机制是否留下真实痕迹：跑下列全部自测，并把已有快照 / 隔离证据与磁盘对账 | ✅ exit 0 |
-| `test_runtime.py` | **真实 Claude Code 运行时**加载插件、派 subagent、触发 hook；模型由本地假模型代替，不登录、不花钱 | ✅ exit 0 |
+| `verify_mechanism.py` | 编排机制是否留下真实痕迹：跑下列全部自测，把已有快照 / 隔离证据与磁盘对账，核对版本号与 CHANGELOG 一致 | ✅ exit 0 |
+| `test_runtime.py` | **真实 Claude Code 运行时**照 README 安装插件、派 subagent、触发 hook；模型由本地假模型代替，不登录、不花钱 | ✅ exit 0 |
 | `test_dag.py` | 调度内核自测：在真实 git 仓库上走完整流程，含并发回报、冲突、越界、造假、accept / reject | ✅ exit 0 |
 | `test_verifier.py` | 校验器自测：真证据必须通过，假证据必须变红 | ✅ exit 0 |
 | `test_office_snapshot_hook.py` | office 写前快照 hook 自测：真覆盖→真快照→真 ISO 时间戳 | ✅ exit 0 |
@@ -46,12 +46,14 @@ python3 pressure-test/verify/verify_mechanism.py  # 机制防造假
 python3 pressure-test/verify/test_dag.py test_parallel_conflict  # 只跑某个用例
 ```
 
+两个仓库的 GitHub Actions（`.github/workflows/verify.yml`）跑的就是 `run-all.sh`，配对方式见 [docs/17](../../docs/17-迭代流程.md)。
+
 ## 校验原则
 
 1. **唯一真值源 = 文件系统**。不读 log.md / candidate.md 里任何"通过"字样。
 2. **期望来自框架自己的声明**。校验依据是各 task 文件里 owner 写的 `outputs:`，
    不是脚本作者拍脑袋——框架承诺产出什么，就校验什么。
-3. **没跑不算过**。依赖没装、测试没执行一律判失败；第 3 层缺 Claude Code 时标"未运行"，不写成通过。
+3. **没跑不算过**。依赖没装、测试没执行一律判失败；第 3 层缺 Claude Code 时标"未运行"，不写成通过，在 CI 里则直接判失败。
 4. **退出码即结论**。0=过，1=不过。CI 或人都能一眼判定，无需相信任何叙述。
 
 ## 已知缺口

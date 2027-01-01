@@ -29,10 +29,8 @@ triggers:
 - 使用 `describe` 分组，`it` / `test` 描述行为
 - 测试文件名：`<module>.test.ts`
 
-## 完成后必须写回 task 文件
-- `outputs`：你创建的测试文件路径
-- `quality_gate.status`：`passed`（全部测试通过）/ `failed`（有测试失败）
-- `quality_gate.notes`：failed 时记录失败测试名称和错误信息
+## 质量自评
+全部测试通过，才算 `passed`；否则填 `failed` 并写明原因。
 
 ## 示例测试结构
 ```typescript

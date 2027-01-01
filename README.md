@@ -28,7 +28,7 @@
 - [x] 第十六轮 端到端 demo 跑通 —— Run1 自然语言被绕过（R-8）；Run2 **粘贴强制指令后框架完整跑通**：复杂度闸门→DAG（01→02→{03,04}）→worktree 同步→Merger→main 不动给待审 diff，9/9 绿。**R-8 可治（ADR-0044）**；R-1 主会话编排 ~20-30k 可控、R-2 调度可靠
 - [x] 第十七轮 收尾审查 + follow-up #1 ✅ —— 5 项文档修复；/team slash command 通过 `~/.claude/commands/` 注册成功（ADR-0045）
 - [x] 压测与 4 场景铺开（2026-05-26，[14](docs/14-场景实测报告.md)）→ 诚实复审与机器校验（2026-05-29，[16](docs/16-诚实复审报告-Opus.md)）
-- [x] v0.1.15 安全修复、v0.2.0 调度内核（2027-01-01，[CHANGELOG](docs/13-CHANGELOG.md)）
+- [x] v0.1.15 安全修复、v0.2.0 调度内核、一键安装与 CI（2027-01-01，[CHANGELOG](docs/13-CHANGELOG.md)）
 - [ ] **下一步**：登录真实模型，用 v0.2.0 重跑压测项目
 
 ## 文档导航
@@ -43,15 +43,16 @@
 | [docs/05-框架agent草稿/](docs/05-框架agent草稿/) | 框架层组件（skill/subagent）的 prompt 草稿 |
 | [docs/06-plugin能力调研.md](docs/06-plugin能力调研.md) | Claude Code Plugin 能力实测结论 |
 | [docs/07-验证套件/](docs/07-验证套件/) | 方案 C/C' 实测套件 + 结论 |
-| [docs/08-README模板与init命令.md](docs/08-README模板与init命令.md) | team-config 模板 + `.claude/agents/` 骨架 + `/team init` 设计 |
+| [docs/08-README模板与init命令.md](docs/08-README模板与init命令.md) | team-config 模板 + `.claude/agents/` 骨架 + `init` 命令的最初设计（已实现） |
 | [docs/09-高级审查与风险登记.md](docs/09-高级审查与风险登记.md) | 编码前资深复盘 + 风险登记 R-1~R-7 + 解决路线 |
-| [docs/10-单场景demo运行手册.md](docs/10-单场景demo运行手册.md) | development demo 安装/触发/观察 R-1/R-2 指标 |
-| [docs/12-压测运行手册-shape-calc.md](docs/12-压测运行手册-shape-calc.md) | development 大任务压测 |
+| [docs/10-单场景demo运行手册.md](docs/10-单场景demo运行手册.md) | 首次 demo 的记录（安装步骤已过时，现在看插件的 README） |
+| [docs/12-压测运行手册-shape-calc.md](docs/12-压测运行手册-shape-calc.md) | development 大任务压测的记录（v0.1.8） |
 | [docs/13-CHANGELOG.md](docs/13-CHANGELOG.md) | 版本历史 |
 | [docs/14-场景实测报告.md](docs/14-场景实测报告.md) | 4 场景实测与置信度 |
 | [docs/16-诚实复审报告-Opus.md](docs/16-诚实复审报告-Opus.md) | 哪些是真的、哪些曾被夸大、修到了哪一步（代码审查见 11 / 15） |
+| [docs/17-迭代流程.md](docs/17-迭代流程.md) | 怎么改、什么时候停、怎么发布；已完成的轮次和待办 |
 | [pressure-test/verify/](pressure-test/verify/) | 三层机器校验 |
-| [agent-team/](agent-team/) | **真 plugin 源码**（调度内核 + hooks + 3 skill + 2 subagent）→ 打包 `agent-team.zip` |
+| [agent-team/](agent-team/) | **真 plugin 源码**（调度内核 + hooks + 3 skill + 2 subagent），安装方法见它的 README |
 | [demo/string-utils/](demo/string-utils/) | development demo 目标项目（git + team-config + 业务 agent） |
 
 ## 工作方式

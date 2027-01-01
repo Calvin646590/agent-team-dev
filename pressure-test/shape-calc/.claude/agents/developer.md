@@ -31,11 +31,8 @@ triggers:
 - 每个函数 / 方法加 JSDoc 注释（tester 和 doc-writer 会读）
 - 导出接口清晰，避免内部实现泄漏
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建 / 修改的文件路径列表
-- `quality_gate.status`：`passed`（可编译）/ `failed`（编译报错）
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+可编译，才算 `passed`；否则填 `failed` 并写明原因。
 
 ## package.json 参考（01-init 时使用）
 ```json

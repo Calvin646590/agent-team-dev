@@ -26,11 +26,10 @@ quality_gates:
 为被分配的函数在 `test/` 下写单元测试。只动 `test/**`。
 
 ## 工作方式
-1. 读子任务 md + 上游 developer 的产物（看新函数签名/行为）+ 现有 `test/index.test.js` 风格（`node:test` + `node:assert`）
+1. 读任务说明 + 上游 developer 的产物（看新函数签名/行为）+ 现有 `test/index.test.js` 风格（`node:test` + `node:assert`）
 2. 写测试：正常路径 + 至少一个边界（空串/非字符串/超长等）
 3. 用 Bash 跑 `npm test`（或 `node --test`）确认全绿
-4. 完成后子任务 md 填 `outputs`（如 `test/index.test.js`）、`status: done`、进度日志（含测试结果）
 
 ## 约束
-- 只写 `test/**`；不改 src（发现实现 bug → 在子任务 md 标明并 escalate，让 developer 修）
-- npm test 不绿不算 done
+- 只写 `test/**`；不改 src（发现实现 bug → 质量填 `failed` 并写明，让 developer 修）
+- npm test 不绿，质量就填 `failed`

@@ -5,24 +5,25 @@
 退出码：全过 0；任一失败 1；找不到 Claude Code 可执行文件 77（跳过，不算通过）。"""
 import json
 import os
-import subprocess
+import re
+import shutil
 import sys
 import tempfile
 
 import harness
 from harness import PLUGIN, TMP, check, git, read, result_block, write
-from runtime import find_claude, run_session, text_of, tool
+from runtime import claude, find_claude, run_session, text_of, tool
 
 
 def jsonl(path):
     return [json.loads(line) for line in (read(path) or "").splitlines() if line.strip()]
 
 
-def project(kind, agents):
+def project(kind, agents, enforcement="strict"):
     """agents: {name: write glob}。返回已提交的 git 项目。"""
     d = tempfile.mkdtemp(dir=TMP)
     write(f"{d}/README.md", f"# demo\n\n## team-config\n```yaml\nkind: {kind}\n"
-                            "files_scope_enforcement: strict\n```\n")
+                            f"files_scope_enforcement: {enforcement}\n```\n")
     write(f"{d}/.gitignore", ".agent-team/\n.claude/worktrees/\n")
     for name, scope in agents.items():
         write(f"{d}/.claude/agents/{name}.md",
@@ -50,6 +51,37 @@ def test_plugin_loads():
     check("3 个 skill 可用", {f"agent-team:{s}" for s in ("coordinator", "scheduler", "mediator")} <= set(info["skills"]))
     check("2 个框架 agent 可用", {"agent-team:merger", "agent-team:requirement-gatherer"} <= set(info["agents"]))
     check("命令可用", "agent-team:agent-team" in info["slash_commands"])
+
+
+def test_install_as_documented():
+    """照 README 的命令从 GitHub 安装（地址改写到本地仓库，不联网），再用装好的插件推进一步。"""
+    home, source = tempfile.mkdtemp(dir=TMP), os.path.join(tempfile.mkdtemp(dir=TMP), "repo")
+    shutil.copytree(PLUGIN, source, ignore=shutil.ignore_patterns(".git"))
+    git(source, "init", "-q", "-b", "main")
+    git(source, "add", "-A")
+    git(source, "commit", "-qm", "x")
+    url = "https://github.com/Calvin646590/agent-team"
+    write(f"{home}/.gitconfig", f'[url "file://{source}"]\n\tinsteadOf = {url}\n\tinsteadOf = {url}.git\n')
+    commands = re.findall(r"(?m)^/(plugin .+)$", read(f"{PLUGIN}/README.md"))
+    check("README 写了安装命令", len(commands) == 2, commands)
+    for command in commands:
+        done = claude(home, *command.split())
+        check(f"/{command} 成功", done.returncode == 0, done.stdout + done.stderr)
+    done = claude(home, "plugin", "validate", "--strict", PLUGIN)
+    check("插件与安装清单通过官方校验", done.returncode == 0, done.stdout + done.stderr)
+
+    d = project("development", {"dev": "src/**"})
+    task(d, "01-a", "dev")
+
+    def from_skill(body):  # 命令取自 skill 正文，路径应指向安装位置
+        text = "\n".join(text_of(m["content"]) for m in body["messages"])
+        return tool("Bash", command=re.search(r'python3 "[^"]+/dag\.py" next', text).group(0), description="推进")
+    run = run_session(d, {"main": [tool("Skill", skill="agent-team:scheduler"), from_skill]}, allow=("Skill",),
+                      mode="default", home=home)
+    if healthy(run):
+        check("装好的插件能推进任务，且不用授权", "start 01-a" in (read(f"{d}/.agent-team/log.md") or "")
+              and run.denials() == [], run.results)
+        check("用的是安装位置里的内核", run.sent(f"{home}/.claude/plugins/"))
 
 
 def test_strict_scope():
@@ -199,6 +231,43 @@ def test_content_flow_from_command():
     check("accept 覆盖主工作区并备份", read(f"{d}/content/a.md") == "新稿\n" and "accept →" in log
           and any(read(os.path.join(b, "a.md")) == "旧稿\n" for b, _, files in os.walk(f"{d}/.agent-team/history")
                   if "a.md" in files), log)
+
+
+def test_old_style_agent():
+    """旧写法的 agent 会自己把 status: done 写回任务文件：被拦下并说明，任务照样完成。"""
+    d = project("office", {"hr": "docs/**"}, enforcement="advisory")
+    task(d, "01-a", "hr")
+    path = f"{d}/.agent-team/tasks/01-a.md"
+    run = run_session(d, {
+        "main": pilot(run_in_background=False),
+        "01-a": [tool("Write", file_path=f"{d}/docs/a.md", content="A\n"), tool("Read", file_path=path),
+                 tool("Edit", file_path=path, old_string="status: in_progress", new_string="status: done")],
+        "zz-merge": [tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
+    }, {"01-a": result_block("01-a", ["docs/a.md"]), "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])})
+    if healthy(run):
+        check("改任务文件被拦，并说明结果写在哪", run.failed("由系统维护"), run.results)
+        check("任务照样完成，进入审核", any('"action": "present"' in text for _, text in run.results), run.results)
+
+
+def test_agent_definitions():
+    """内核认为能派的 agent 必须正好是运行时真正加载的那些，否则派发时才报 Agent type not found。"""
+    d = project("content", {"full": "docs/**"})
+    head = "---\nname: {}\ndescription: {}\n---\nx\n".format
+    samples = {"renamed-file": head("renamed", "x"), "sub/nested": head("nested", "x"), "colon": head("colon", "说明: 有冒号"),
+               "folded": head("folded", "\n  写在下一行"), "quoted": head('"quoted"', "'x'"), "crlf": head("crlf", "x").replace("\n", "\r\n"),
+               "bom": "\ufeff" + head("bom", "x"), "block": head("block", "|\n  多行\n  说明"), "hash": head("hash", '"#1 专家"'),
+               "inner": head("inner", "'\"甲\" 专家'"), "crlf-folded": head("crlf-folded", "\n  x").replace("\n", "\r\n"),
+               "blank": head("blank", ""), "empty": head("empty", '""'), "todo": head("todo", "# 待补"),
+               "noname": "---\ndescription: x\n---\nx\n", "nodesc": "---\nname: nodesc\n---\nx\n", "nofront": "你是谁\n"}
+    for name, text in samples.items():
+        write(f"{d}/.claude/agents/{name}.md", text)
+    run = run_session(d, {"main": [tool("Bash", command=f"{DAG} check", description="检查")]}, allow=(), mode="default")
+    if healthy(run):
+        names = {"full", "renamed", "nested", *samples}
+        loaded = names & set(run.init()["agents"])
+        known = names & set(json.JSONDecoder().raw_decode(run.results[0][1])[0]["agents"]) if run.results[0][1][:1] == "{" else None
+        check("check 不用授权", run.denials() == [], run.results)
+        check("内核与运行时认得的 agent 一致", known == loaded, f"只有内核认: {(known or set()) - loaded}；只有运行时认: {loaded - (known or set())}")
 
 
 def test_command_permissions():

@@ -10,7 +10,7 @@ TypeScript 几何图形计算库（agent-team 大任务压测专用项目）。
 
 - TypeScript 5.x
 - Vitest（单元测试）
-- Node.js 18+
+- Node.js 22.12+（vitest 5 的要求）
 
 ---
 
@@ -87,9 +87,6 @@ agents:
 | 10-test-circle | tester | 06, 07 |
 | 11-test-rect | tester | 06, 07 |
 | 12-docs | doc-writer | 08, 09, 10, 11 |
-
-**死锁测试开关**（压测时可选注入）：
-- 将 `05-rectangle` 的 task 文件 status 手动置为 `blocked`，则 06/07 永远无法 ready → 触发死锁检测路径
 
 ## 项目结构（目标）
 

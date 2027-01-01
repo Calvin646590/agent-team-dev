@@ -36,8 +36,5 @@ pages:
     ...
 ```
 
-## 完成后必须写回 task 文件
-按写回合约填写：
-- `outputs`：你创建/修改的文件路径列表
-- `quality_gate.status`：`passed`（定稿已输出、SEO 已生成）/ `failed`
-- `quality_gate.notes`：failed 时说明原因
+## 质量自评
+定稿已输出、SEO 已生成，才算 `passed`；否则填 `failed` 并写明原因。

@@ -97,6 +97,8 @@ quality_gates:
 
 ## 三、`/team init` 命令设计
 
+> **v0.2.0 已实现**，命令是 `/agent-team:agent-team init [kind]`。与下面的初稿有两处不同：角色和写入范围由主会话按项目的真实目录提议、用户确认后直接写完整，不生成 TODO 空壳；写完用 `dag.py check` 核对。新建的 agent 要新开会话才生效（真实运行时实测）。
+
 ### 定位
 `/team init` 是 plugin 提供的 **slash command**（不是 skill），用于在一个还没配置的项目里快速搭出上面两样骨架。
 

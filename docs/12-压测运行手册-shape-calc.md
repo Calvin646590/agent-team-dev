@@ -1,5 +1,7 @@
 # 压测运行手册 —— shape-calc 12 任务 DAG
 
+> **这是 v0.1.8 的压测记录**。v0.2.0 起状态由内核维护，场景 B、C 靠手改任务文件来触发的方法不再适用，同样的情况由 `pressure-test/verify/` 里的自动测试覆盖。
+
 > **目的**：在真实项目上验证 agent-team v0.1.8 的大任务 DAG 稳定性（ADR-0037）  
 > **执行结果**：✅ 三场景全部通过（2026-05-25）  
 > - 场景 A：12/12 done，46 tests passed，quality: passed，candidate.md 落盘  

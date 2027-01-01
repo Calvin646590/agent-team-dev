@@ -13,7 +13,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from harness import PLUGIN
+from harness import PLUGIN, TMP
 
 
 def find_claude():
@@ -174,22 +174,24 @@ class Run:
         return any(err and needle in text for err, text in self.results)
 
 
+def claude(home, *args, cwd=None, timeout=60, **env):
+    """运行 Claude Code。环境变量只保留必需项，用户目录换成 home，碰不到本机的真实配置。"""
+    return subprocess.run(
+        [find_claude(), *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+        env={"PATH": os.environ["PATH"], "HOME": home, "TERM": "dumb", "LANG": "en_US.UTF-8",
+             "CLAUDE_CONFIG_DIR": os.path.join(home, ".claude"), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", **env})
+
+
 def run_session(cwd, scripts, finals=None, prompt="[[script:main]]", allow=("Agent", "Skill", "Bash"),
-                mode="acceptEdits", timeout=60):
-    """在 cwd 里用真实运行时跑一次会话。环境变量只保留必需项，配置目录用临时的。"""
+                mode="acceptEdits", home=None):
+    """在 cwd 里用真实运行时跑一次会话。给了 home 就用那里装好的插件，否则用全新的用户目录并直接加载插件源码。"""
     model = MockModel(scripts, finals)
-    home = tempfile.mkdtemp(prefix="agentteam_home_")
-    env = {"PATH": os.environ["PATH"], "HOME": home, "TERM": "dumb", "LANG": "en_US.UTF-8",
-           "CLAUDE_CONFIG_DIR": os.path.join(home, ".claude"),
-           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-           "ANTHROPIC_BASE_URL": model.url, "ANTHROPIC_API_KEY": "local-mock"}
+    source = ("user,project",) if home else ("project", "--plugin-dir", PLUGIN)
     try:
-        proc = subprocess.run(
-            [find_claude(), "-p", prompt, "--model", "claude-haiku-4-5", "--output-format", "stream-json",
-             "--verbose", "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence",
-             "--permission-mode", mode, *(("--allowedTools", *allow) if allow else ()), "--plugin-dir", PLUGIN],
-            cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-        return Run(proc, model)
+        return Run(claude(
+            home or tempfile.mkdtemp(dir=TMP), "-p", prompt, "--model", "claude-haiku-4-5", "--output-format", "stream-json",
+            "--verbose", "--strict-mcp-config", "--no-session-persistence", "--permission-mode", mode,
+            *(("--allowedTools", *allow) if allow else ()), "--setting-sources", *source,
+            cwd=cwd, ANTHROPIC_BASE_URL=model.url, ANTHROPIC_API_KEY="local-mock"), model)
     finally:
         model.server.shutdown()
-        shutil.rmtree(home, ignore_errors=True)

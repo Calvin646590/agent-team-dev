@@ -181,6 +181,22 @@ def check_existing_evidence():
     return fail, lines
 
 
+def check_release():
+    """已安装的用户只在版本号变化时才收到更新，所以版本号、CHANGELOG 和安装清单要一致。返回 (fail_bool, line)。"""
+    manifest = {}
+    for name in ("plugin", "marketplace"):
+        with open(os.path.join(REPO_ROOT, "agent-team", ".claude-plugin", f"{name}.json"), encoding="utf-8") as f:
+            manifest[name] = json.load(f)
+    with open(os.path.join(REPO_ROOT, "docs", "13-CHANGELOG.md"), encoding="utf-8") as f:
+        latest = re.search(r"(?m)^## \[([\d.]+)\]", f.read()).group(1)
+    name, version = manifest["plugin"]["name"], manifest["plugin"]["version"]
+    if version != latest:
+        return True, bad(f"plugin.json 是 {version}，CHANGELOG 最新是 {latest}")
+    if [p["name"] for p in manifest["marketplace"]["plugins"]] != [name]:
+        return True, bad(f"marketplace.json 没有列出 {name}")
+    return False, ok(f"{name} {version}：plugin.json、marketplace.json、CHANGELOG 一致")
+
+
 def main():
     print(f"{B}agent-team 编排机制完整性校验（防叙述造假）{X}\n")
     any_fail = False
@@ -203,6 +219,12 @@ def main():
     fail, lines = check_existing_evidence()
     for l in lines:
         print("  " + l)
+    any_fail = any_fail or fail
+    print()
+
+    print(f"{B}■ 发布信息{X}")
+    fail, line = check_release()
+    print("  " + line)
     any_fail = any_fail or fail
     print()
 

@@ -2,7 +2,8 @@
 # agent-team 机器校验总入口：把"通过"从 LLM 叙述改为退出码裁决（诚实复审 item 1）。
 #
 # 用法:  bash pressure-test/verify/run-all.sh
-# 退出码: 全过 0；任一失败 1。第 3 层需要 Claude Code 可执行文件，没有时明确标为"未运行"。
+# 退出码: 全过 0；任一失败 1。第 3 层需要 Claude Code 可执行文件，没有时明确标为"未运行"；
+#         在 CI 里（环境变量 CI 非空）没运行也算失败，避免假绿。
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOGS="$(mktemp -d)"
@@ -27,12 +28,8 @@ layer 2 "编排机制完整性（防叙述造假）"
 layer 3 "真实 Claude Code 运行时集成（本地假模型）"
 
 echo "════════════════════════════════════════════════════════"
-if [ "$rc1" -ne 0 ] || [ "$rc2" -ne 0 ] || { [ "$rc3" -ne 0 ] && [ "$rc3" -ne 77 ]; }; then
-  echo " 总结果: ❌ 第1层=$rc1  第2层=$rc2  第3层=$rc3（退出码 1）"
-  exit 1
-fi
-if [ "$rc3" -eq 77 ]; then
-  echo " 总结果: ⚠️ 前两层通过，第 3 层未运行（没有 Claude Code）（退出码 0）"
-else
-  echo " 总结果: ✅ 三层全过（退出码 0）"
-fi
+case "$rc1 $rc2 $rc3 ${CI:+ci}" in
+  "0 0 0 "*) echo " 总结果: ✅ 三层全过（退出码 0）" ;;
+  "0 0 77 ") echo " 总结果: ⚠️ 前两层通过，第 3 层未运行（没有 Claude Code）（退出码 0）" ;;
+  *) echo " 总结果: ❌ 第1层=$rc1  第2层=$rc2  第3层=$rc3（退出码 1）"; exit 1 ;;
+esac
