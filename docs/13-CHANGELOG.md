@@ -14,9 +14,9 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 - **`dag.py check`**：开工前一次查清配置、git 状态和 agent 定义；缺 `name` / `description` 的定义 Claude Code 不会加载，现在会指出来
 - **`scripts/dag.py` 调度内核**（ADR-0056）：依赖、并发、重试、隔离、产出核验、合并、accept / reject 全部由代码决定，主会话只需反复运行 `next` 并照做
 - **`hooks/task-lifecycle.py`**：拦下与内核不一致的派发；worktree 启动时同步到整合分支；agent 结束时自动收回结果，缺失或失实先退回一次
-- **fork 工作区守卫**（ADR-0057）：directory-fork 任务的 agent 直接改主工作区、或写别的任务的 fork，会被拦下
+- **fork 工作区守卫**（ADR-0057）：directory-fork 任务的 agent 直接改主工作区、或写别的任务的 fork，会被拦下；也不能再派一个会写文件的 agent 来绕过
 - **Bash 写入复核**（ADR-0057）：strict 模式下，合并前按 git 里的真实改动检查范围，`sed -i` / `>` 之类不再是漏网之鱼
-- **agent 出错自动处理**：没能启动、中途 API 出错、结束却没有回报，都自动记一次失败并带着原因重派，不会一直等一个已经不在的 agent
+- **agent 出错自动处理**：没能启动、中途 API 出错、退回一次后仍不给结果，都自动记一次失败并带着原因重派，不会一直等一个已经不在的 agent
 - **识破空口完成**：声明的文件存在、但这次没有改过，会被退回
 - **保护设置和状态**：agent 改 README 时弄丢或改动 team-config，会被退回；直接改 `.agent-team/` 里的任务和状态文件，会被拦下
 - **`apply_policy: dry-run` 对所有场景生效**：accept 只结束本轮，不合并、不覆盖，成果留在整合分支或归档里

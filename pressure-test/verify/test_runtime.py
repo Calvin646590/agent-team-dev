@@ -133,7 +133,9 @@ CLICK_ACCEPT = f"Bash({DAG} accept)"  # 代表用户在授权提示里点了允�
 
 
 def pilot(*then, **agent_options):
-    """主会话剧本：照 scheduler skill 的约定运行 next 并照做，到 present 后依次执行 then 里的命令。"""
+    """主会话剧本：照 scheduler skill 的约定运行 next 并照做，到 present 后依次执行 then 里的命令。
+
+    agent 结束得快时，通知会附在工具结果后面一起送来，之后不再另开回合，所以同样要接着运行 next。"""
     then = list(then)
 
     def step(body):
@@ -145,7 +147,7 @@ def pilot(*then, **agent_options):
             return [tool("Agent", **call, **agent_options) for call in answer["calls"]]
         if answer.get("action") == "present" and then:
             return tool("Bash", command=f"{DAG} {then.pop(0)}", description="收尾")
-        if answer or any("Async agent launched" in r for r in results):
+        if (answer or any("Async agent launched" in r for r in results)) and "<task-notification>" not in text_of(content):
             return None  # 结束本轮，等完成通知
         return tool("Bash", command=f"{DAG} next", description="推进")
     return [step] * 60
@@ -316,11 +318,14 @@ def test_agent_created_in_session():
 
 
 def test_crashed_agent():
-    """agent 中途 API 出错：主会话只管运行 next，失败已经由 hook 记下，直接重派。前台、后台各一次。
+    """agent 中途 API 出错：主会话只管运行 next，失败已经由 hook 记下，直接重派。
 
     顺带验证 auto-apply：校验通过后 accept 不用授权就生效。"""
-    for background in (True, False):
+    for label, background in (("后台", True), ("后台，派发返回之前就出错", True), ("前台", False)):
         d = project("content", {"writer": "content/**"}, policy="auto-apply")
+        if "之前" in label:
+            write(f"{d}/.claude/settings.json", json.dumps({"hooks": {"PostToolUse": [
+                {"matcher": "Agent", "hooks": [{"type": "command", "command": "sleep 1"}]}]}}))
         task(d, "01-a", "writer")
 
         def flaky(body):  # 运行时会重试几次请求，所以第一次尝试里一直出错；重派的提示词里带着上次的原因
@@ -334,9 +339,46 @@ def test_crashed_agent():
             allow=("Agent",))
         log = read(f"{d}/.agent-team/log.md") or ""
         if healthy(run):
-            check(f"{'后台' if background else '前台'}：记下原因，重派后完成", "fail 01-a attempt=1" in log and "模拟的 API 错误" in log
+            check(f"{label}：记下原因，重派后完成", "fail 01-a attempt=1" in log and "模拟的 API 错误" in log
                   and "done zz-merge" in log, log)
             check("auto-apply：accept 免授权并生效", run.denials() == [] and read(f"{d}/content/a.md") == "A\n", run.denials())
+
+
+def test_silent_agent():
+    """一直不给结果块的 agent 会被重派；停下来等自己的后台命令的 agent 不会被误判，唤醒后照常回报。"""
+    for waiting in (False, True):
+        d = project("content", {"writer": "content/**"})
+        task(d, "01-a", "writer")
+
+        def last_words(body):
+            text = "\n".join(text_of(m["content"]) for m in body["messages"])
+            ready = os.path.exists(f"{d}/finished") if waiting else "没有给出有效的结果块" in text_of(body["messages"][0]["content"])
+            return result_block("01-a", ["content/a.md"]) if ready else "先这样"
+        steps = [lambda b: tool("Write", file_path=f"{prompt_field(b, '工作区')}/content/a.md", content="A\n")]
+        if waiting:
+            steps.append(tool("Bash", command=f"sleep 2; touch {d}/finished", description="长测试", run_in_background=True))
+        run = run_session(d, {
+            "main": pilot(), "01-a": steps, "zz-merge": [tool("Write", file_path=f"{d}/.agent-team/candidate.md", content="**结论**：passed\n")],
+        }, {"01-a": last_words, "zz-merge": result_block("zz-merge", [".agent-team/candidate.md"])})
+        log = read(f"{d}/.agent-team/log.md") or ""
+        if healthy(run):
+            check("等后台命令的 agent 没有被重派" if waiting else "没给结果块 → 自动重派", ("fail 01-a" in log) != waiting and "done zz-merge" in log, log)
+
+
+def test_helper_agent():
+    """执行任务的 agent 不能借自己派的 agent 绕过隔离。"""
+    d = project("content", {"writer": "content/**"})
+    write(f"{d}/.claude/agents/writer.md", "---\nname: writer\ndescription: 没有限制 tools\n---\n你是 writer\n")
+    task(d, "01-a", "writer")
+    helper = {"description": "帮手", "run_in_background": False}
+    run = run_session(d, {
+        "main": [tool("Bash", command=f"{DAG} next", description="推进"), pilot(run_in_background=False)[0]],
+        "01-a": [tool("Agent", subagent_type="general-purpose", prompt="[[script:helper]] 写", **helper),
+                 tool("Agent", subagent_type="Explore", prompt="[[script:look]] 查", **helper)],
+        "helper": [tool("Write", file_path=f"{d}/content/direct.md", content="绕过\n")], "look": []})
+    if healthy(run):
+        check("会写文件的被拦，主工作区没有被改", run.failed("不要再派会写文件的 agent") and not os.path.exists(f"{d}/content/direct.md"), run.results)
+        check("只读的 Explore 可以用", run.sent("[[script:look]]", to="look"))
 
 
 def test_command_permissions():

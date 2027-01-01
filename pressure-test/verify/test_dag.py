@@ -44,10 +44,11 @@ class Agent:
         git(self.cwd, "add", "-A")
         git(self.cwd, "commit", "-qm", "work")
 
-    def say(self, message, again=False):
-        """结束并给出最后一条消息；被退回时返回原因。"""
+    def say(self, message, again=False, others=()):
+        """结束并给出最后一条消息；被退回时返回原因。others 是会话里其他还在跑的后台任务，None 代表旧版本不提供。"""
+        tasks = {} if others is None else {"background_tasks": [{"id": self.id, "type": "subagent", "status": "running"}, *others]}
         out = self.lab.hook("SubagentStop", agent_type=self.type, agent_id=self.id, cwd=self.cwd,
-                            last_assistant_message=message, stop_hook_active=again)
+                            last_assistant_message=message, stop_hook_active=again, **tasks)
         return out["reason"] if out else None
 
     def report(self, *outputs, again=False, **extra):
@@ -513,12 +514,19 @@ def test_dead_agents():
     result = lab.dag("next")
     check("后台中途崩溃 → 只重派它自己的任务", redo(result, "529"), result)
 
+    a = lab.launch(result["calls"][0])
+    check("没有结果块 → 先退回一次", "结果块" in (a.say("做完了") or ""))
+    a.say("真的做完了", again=True, others=[{"id": b.id, "type": "subagent"}])
+    result = lab.dag("next")
+    check("后台结束仍没有结果块 → 重派", redo(result, "结果块"), result)
+
     call = result["calls"][0]
     tool_event("PreToolUse", call)
     lab.hook("SubagentStart", agent_type="writer", agent_id="fg", cwd=lab.root)
+    lab.hook("SubagentStop", agent_type="writer", agent_id="fg", cwd=lab.root, last_assistant_message="好了", stop_hook_active=True, background_tasks=[])
     tool_event("PostToolUse", call, tool_response={"status": "completed", "agentId": "fg"})
     result = lab.dag("next")
-    check("前台结束却没有结果块 → 重派", redo(result, "结果块"), result)
+    check("前台结束仍没有结果块 → 重派", redo(result, "结果块"), result)
 
     a = lab.launch(result["calls"][0])
     look = {"subagent_type": "Explore", "prompt": f"看看 {lab.get('01-a').path}"}
@@ -536,6 +544,81 @@ def test_dead_agents():
     b.report("content/b.md")
     result = lab.dag("next")
     check("已经回报的不受影响", [f["status"] for f in result["finished"]] == ["done", "done"], result)
+
+
+def test_agent_waits_for_its_own_work():
+    """后台 agent 停下可能只是在等自己启动的命令，跑完会被唤醒再回报，不能当成结束。
+    列表是整个会话的，分不清命令是谁启动的，所以继续等并提示怎么分辨。"""
+    lab = Lab("content")
+    shell = {"id": "b1", "type": "shell", "status": "running"}
+    for task_id, others in (("01-a", [shell]), ("02-b", None)):
+        label = "后台命令在跑" if others else "旧版本不提供后台任务列表"
+        lab.task(task_id, "writer")
+        agent = lab.launch(lab.dag("next")["calls"][0])
+        check(f"{label} → 退回时说明可以等", "唤醒" in (agent.say("等测试跑完", others=others) or ""))
+        agent.say("还在等", again=True, others=others)
+        result = lab.dag("next")
+        check(f"{label} → 不判失败，提示怎么分辨", result["action"] == "wait" and task_id in result["hint"] and lab.get(task_id).attempts == 1, result)
+        lab.hook("SubagentStart", agent_type="writer", agent_id=agent.id)
+        check("被唤醒 → 不再提示", task_id not in lab.dag("next")["hint"])
+        agent.write(f"content/{task_id}.md")
+        check("跑完后照常回报", agent.report(f"content/{task_id}.md") is None and lab.get(task_id).quality == "passed")
+    lab.task("03-c", "writer")
+    agent = lab.launch(lab.dag("next")["calls"][0])
+    for others in ([shell], []):
+        agent.say("等测试跑完", again=True, others=others)
+    check("醒来后仍没有结果、也没有命令在跑 → 重派", lab.dag("next").get("calls") and lab.get("03-c").attempts == 2)
+
+    call = dag.dispatch_call(dag.Project(lab.root), lab.get("03-c"))
+    lab.hook("PreToolUse", tool_name="Agent", tool_input=call)
+    lab.hook("SubagentStart", agent_type="writer", agent_id="fg")
+    lab.hook("SubagentStop", agent_type="writer", agent_id="fg", last_assistant_message="等", stop_hook_active=True, background_tasks=[shell])
+    lab.hook("PostToolUse", tool_name="Agent", tool_input=call, tool_response={"status": "completed", "agentId": "fg"})
+    check("前台 agent 返回就是结束，它的后台命令已随之终止 → 重派", lab.dag("next").get("calls") and lab.get("03-c").attempts == 3)
+
+
+def test_helper_agents():
+    """subagent 默认可以再派 subagent（帮手），而写入守卫只看得到帮手自己的身份。"""
+    def ask(lab, helper, prompt="帮我写", **who):
+        call = {"prompt": prompt, **({"subagent_type": helper} if helper else {})}
+        out = lab.hook("PreToolUse", tool_name="Agent", tool_input=call, **who)
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+    for kind in ("content", "office"):
+        lab = Lab(kind)
+        lab.task("01-a", "writer")
+        agent = lab.launch(lab.dag("next")["calls"][0])
+        me = {"agent_type": "writer", "agent_id": agent.id}
+        check(f"{kind}: 执行任务时派会写文件的帮手 → 拦下", [ask(lab, h, **me) for h in ("general-purpose", "qa", "fork", None)] == ["deny"] * 4)
+        check(f"{kind}: 只读的帮手可以", ask(lab, "Explore", **me) is None and ask(lab, "Plan", **me) is None)
+        check(f"{kind}: 与任务无关的 agent 不受影响", [ask(lab, "general-purpose", agent_type=t, agent_id="z") for t in ("general-purpose", "dev")] == [None] * 2)
+
+    lab = Lab(config="files_scope_enforcement: strict")
+    lab.task("01-a", "dev")
+    call = lab.dag("next")["calls"][0]
+    parent = lab.launch(call)
+    task = lab.get("01-a")
+    task.set(agent="")  # 前台派发：返回之前不知道是哪个 agent
+    task.save()
+    me = {"agent_type": "dev", "agent_id": parent.id, "cwd": parent.cwd}
+    check("worktree：帮手也被关在同一个 worktree 里 → 都可以", [ask(lab, h, call["prompt"], **me) for h in ("general-purpose", "dev", "qa")] == [None] * 3)
+    lab.hook("SubagentStart", agent_type="dev", agent_id="helper", cwd=parent.cwd)
+    said = lab.hook("SubagentStop", agent_type="dev", agent_id="helper", cwd=parent.cwd, last_assistant_message=result_block("01-a", []), stop_hook_active=False)
+    lab.hook("PostToolUse", tool_name="Agent", tool_input=call, tool_response={"status": "completed", "agentId": "helper"}, **me)
+    check("同类型的帮手结束 → 不当成任务的回报，也不算失败", said is None and lab.get("01-a").quality == "pending" and lab.get("01-a").attempts == 1
+          and lab.get("01-a").status == "in_progress", lab.get("01-a").raw("status"))
+    parent.write("src/a.js")
+    parent.commit()
+    check("派帮手的 agent 照常回报", parent.report("src/a.js") is None and lab.get("01-a").quality == "passed")
+
+    lab = Lab("content", config="files_scope_enforcement: strict")
+    write(f"{lab.root}/.claude/agents/free.md", "---\nname: free\ndescription: 没有声明写入范围\n---\n")
+    check("strict：没有任务时，也不能派没声明范围的帮手代写", [ask(lab, h, agent_type="dev", agent_id="y") for h in ("general-purpose", "free", "qa", "Explore")]
+          == ["deny", "deny", None, None])
+    check("strict：自己没声明范围的不受影响", ask(lab, "general-purpose", agent_type="free", agent_id="y") is None)
+    lab.task("01-a", "writer")
+    call = lab.dag("next")["calls"][0]
+    lab.launch(call)
+    check("无关的 agent 重复派发任务 → 照常拦下", ask(lab, "writer", call["prompt"], agent_type="free", agent_id="y") == "deny")
 
 
 def test_crash_races():
