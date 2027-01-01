@@ -10,7 +10,7 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 
 ### Added
 - **可以直接从 GitHub 安装**：`/plugin marketplace add Calvin646590/agent-team`。此前 README 让人上传的 zip 并不存在
-- **`/agent-team init`**：看一遍项目，提议场景、角色和写入范围，确认后写好配置和业务 agent
+- **`/agent-team:agent-team init`**：看一遍项目，提议场景、角色和写入范围，确认后写好配置和业务 agent
 - **`dag.py check`**：开工前一次查清配置、git 状态和 agent 定义；缺 `name` / `description` 的定义 Claude Code 不会加载，现在会指出来
 - **`scripts/dag.py` 调度内核**（ADR-0056）：依赖、并发、重试、隔离、产出核验、合并、accept / reject 全部由代码决定，主会话只需反复运行 `next` 并照做
 - **`hooks/task-lifecycle.py`**：拦下与内核不一致的派发；worktree 启动时同步到整合分支；agent 结束时自动收回结果，缺失或失实先退回一次
@@ -45,6 +45,7 @@ agent-team 插件版本历史。格式遵循 [Keep a Changelog](https://keepacha
 - 安装测试照 README 里的命令真装一次；门禁检查版本号与 CHANGELOG 一致
 - 逐一对照内核与真实运行时各自认得的 agent 定义；README 里的示例和 5 个示例项目也自动检查
 - demo 和压测项目的 15 个业务 agent 去掉过时的写回要求
+- 新增文档目录检查：`docs/` 有文件没列进 README、或相对链接失效，门禁会失败
 
 ---
 

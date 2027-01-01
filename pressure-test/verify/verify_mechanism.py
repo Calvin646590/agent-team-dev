@@ -14,6 +14,7 @@ verify.py 只证明「交付物存在」——但一个 LLM 完全可以一次�
 
 退出码：通过或仅有提示 0；发现造假或机制缺失 1。
 """
+import glob
 import sys
 import os
 import re
@@ -21,6 +22,7 @@ import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from urllib.parse import unquote
 
 PT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(PT_ROOT)
@@ -197,6 +199,40 @@ def check_release():
     return False, ok(f"{name} {version}：plugin.json、marketplace.json、CHANGELOG 一致")
 
 
+def check_docs(root):
+    """目录要跟得上文件：docs/ 的每一项都列进 README，指向两个仓库的链接都指到存在的文件。返回 (fail_bool, line)。
+
+    子模块里的内容要写完整网址：相对链接在本地打得开，在 GitHub 网页上是 404。
+    """
+    plugin = os.path.join(root, "agent-team")
+
+    def read(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def inside(path, folder):
+        return os.path.relpath(path, folder).split(os.sep)[0] != ".."
+    index = read(os.path.join(root, "README.md"))
+    problems = [f"README 没有列出 docs/{name}" for name in sorted(os.listdir(os.path.join(root, "docs")))
+                if name[0] != "." and f"](docs/{name}" not in index]
+    pages = [os.path.join(plugin, "README.md"), os.path.join(root, "README.md"), os.path.join(root, "pressure-test", "verify", "README.md")]
+    pages += sorted(glob.glob(os.path.join(glob.escape(root), "docs", "**", "*.md"), recursive=True))
+    for page in filter(os.path.isfile, pages):
+        for link in re.findall(r"\]\(([^)\s#]+)", re.sub(r"(?s)```.*?```", "", read(page))):
+            own = re.match(r"https://github\.com/Calvin646590/agent-team(-dev)?/(?:blob|tree)/main/(.+)", link)
+            if own:
+                target = os.path.join(root if own.group(1) else plugin, unquote(own.group(2)))
+                reachable = True
+            elif ":" in link:
+                continue
+            else:
+                target = os.path.normpath(os.path.join(os.path.dirname(page), unquote(link)))
+                reachable = inside(target, plugin) if inside(page, plugin) else inside(target, root) and not inside(target, plugin)
+            if not reachable or not os.path.exists(target):
+                problems.append(f"{os.path.relpath(page, root)} 的链接在 GitHub 上打不开：{link}")
+    return (True, bad("；".join(problems))) if problems else (False, ok("docs/ 全部列进 README，文档里的链接都有效"))
+
+
 def main():
     print(f"{B}agent-team 编排机制完整性校验（防叙述造假）{X}\n")
     any_fail = False
@@ -222,10 +258,10 @@ def main():
     any_fail = any_fail or fail
     print()
 
-    print(f"{B}■ 发布信息{X}")
-    fail, line = check_release()
-    print("  " + line)
-    any_fail = any_fail or fail
+    print(f"{B}■ 发布信息与文档目录{X}")
+    for fail, line in (check_release(), check_docs(REPO_ROOT)):
+        print("  " + line)
+        any_fail = any_fail or fail
     print()
 
     print(f"{B}■ log.md 时间戳真实性（启发式 WARN）{X}")

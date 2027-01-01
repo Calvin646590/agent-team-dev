@@ -99,5 +99,27 @@ def test_tests_not_run():
     check("依赖没装、测试没跑 → 不能算通过", code == 1)
 
 
+def test_docs_index():
+    root = os.path.join(tempfile.mkdtemp(dir=TMP), "repo")
+    write(f"{root}/README.md", "[甲](docs/01-甲.md)\n")
+    write(f"{root}/docs/01-甲.md", "[首页](../README.md#目录) [外部](https://example.com/x.md)\n```\n[示例](没有.md)\n```\n")
+    check("文档都列进 README、链接有效 → 通过", not vm.check_docs(root)[0], vm.check_docs(root))
+    write(f"{root}/docs/02-乙.md", "[甲](01-%E7%94%B2.md)\n")
+    check("新文档没列进 README → 失败", vm.check_docs(root)[0])
+    write(f"{root}/README.md", "[甲](docs/01-甲.md) [乙](docs/02-乙.md)\n")
+    check("补上 → 通过", not vm.check_docs(root)[0], vm.check_docs(root))
+    write(f"{root}/docs/02-乙.md", "[旧名](01-旧名.md)\n")
+    check("链接指向不存在的文件 → 失败", vm.check_docs(root)[0])
+    write(f"{root}/../旁边的文件.md", "x")
+    write(f"{root}/docs/02-乙.md", "[x](../../旁边的文件.md)\n")
+    check("链接指到仓库外面 → 失败", vm.check_docs(root)[0])
+    write(f"{root}/agent-team/README.md", "[自己](README.md)\n")
+    for link, fails in (("../agent-team/README.md", True), ("https://github.com/Calvin646590/agent-team/blob/main/README.md", False),
+                        ("https://github.com/Calvin646590/agent-team/blob/main/旧名.md", True),
+                        ("https://github.com/Calvin646590/agent-team-dev/blob/main/docs/01-甲.md", False)):
+        write(f"{root}/docs/02-乙.md", f"[x]({link})\n")
+        check(f"{link} → {'失败' if fails else '通过'}", vm.check_docs(root)[0] == fails, vm.check_docs(root))
+
+
 if __name__ == "__main__":
     sys.exit(harness.main())

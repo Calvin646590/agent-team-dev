@@ -19,7 +19,7 @@ v0.2.0 之前，这个项目是 prompt 驱动的——`scheduler`/`coordinator`/
 | 脚本 | 查什么 | 当前结果 |
 |------|--------|---------|
 | `verify.py` | 各 task 声明的 `outputs` 是否真实存在且非空（已 accept 的轮次按归档核对）；development 真跑 `vitest` 看退出码 | ✅ exit 0 |
-| `verify_mechanism.py` | 编排机制是否留下真实痕迹：跑下列全部自测，把已有快照 / 隔离证据与磁盘对账，核对版本号与 CHANGELOG 一致 | ✅ exit 0 |
+| `verify_mechanism.py` | 编排机制是否留下真实痕迹：跑下列全部自测，把已有快照 / 隔离证据与磁盘对账，核对版本号与 CHANGELOG 一致、文档都列进了 README 且链接有效 | ✅ exit 0 |
 | `test_runtime.py` | **真实 Claude Code 运行时**照 README 安装插件、派 subagent、触发 hook；模型由本地假模型代替，不登录、不花钱 | ✅ exit 0 |
 | `test_dag.py` | 调度内核自测：在真实 git 仓库上走完整流程，含并发回报、冲突、越界、造假、accept / reject | ✅ exit 0 |
 | `test_verifier.py` | 校验器自测：真证据必须通过，假证据必须变红 | ✅ exit 0 |
