@@ -14,12 +14,14 @@
 
 机器校验就是为了让这种"自评自报"无处藏身：✅ 必须由文件系统和退出码说了算。
 
-## 两层校验
+## 三层校验
 
 | 脚本 | 查什么 | 当前结果 |
 |------|--------|---------|
 | `verify.py` | 各 task 声明的 `outputs` 是否真实存在且非空；development 真跑 `vitest` 看退出码 | ✅ exit 0 |
-| `verify_mechanism.py` | 编排机制是否留下**不可伪造**的真实痕迹（三个 hook 自测 + 残留伪造探测 + log 时间戳真实性 + fork 证据校验） | ✅ exit 0 |
+| `verify_mechanism.py` | 编排机制是否留下真实痕迹：跑下列全部自测，并把已有快照 / 隔离证据与磁盘对账 | ✅ exit 0 |
+| `test_runtime.py` | **真实 Claude Code 运行时**加载插件、派 subagent、触发 hook；模型由本地假模型代替，不登录、不花钱 | ✅ exit 0 |
+| `test_verifier.py` | 校验器自测：真证据必须通过，假证据必须变红 | ✅ exit 0 |
 | `test_office_snapshot_hook.py` | office 写前快照 hook 自测：真覆盖→真快照→真 ISO 时间戳 | ✅ exit 0 |
 | `test_files_scope_hook.py` | strict 文件域 hook 自测（含 cwd=子目录 fail-open 修复用例） | ✅ exit 0 |
 | `test_fork_evidence_hook.py` | directory-fork 证据 hook 自测：写 fork 留痕 / 隔离可见 / 删 forks 后证据仍在 | ✅ exit 0 |
@@ -47,14 +49,10 @@ python3 pressure-test/verify/verify_mechanism.py  # 机制防造假
 1. **唯一真值源 = 文件系统**。不读 log.md / candidate.md 里任何"通过"字样。
 2. **期望来自框架自己的声明**。校验依据是各 task 文件里 owner 写的 `outputs:`，
    不是脚本作者拍脑袋——框架承诺产出什么，就校验什么。
-3. **诚实标注不可校验项**。content/research 的 fork、development 的 worktree 在
-   accept 后痕迹被清理，事后无法取证 → 明确标 `UNVERIFIABLE`，**绝不假装通过**。
-   要可信，必须在运行当时归档证据。
+3. **没跑不算过**。依赖没装、测试没执行一律判失败；第 3 层缺 Claude Code 时标"未运行"，不写成通过。
 4. **退出码即结论**。0=过，1=不过。CI 或人都能一眼判定，无需相信任何叙述。
 
-## 已知缺口（待后续 item 修复）
+## 已知缺口
 
-- **office 快照机制**（item 6）：需在 scheduler 真正用 `$(date)` 命名目录 + 真 `cp` 文件，重测留证。
-- **运行时证据归档**：建议改造 scheduler/merger，在 accept 前把 forks// worktree 清单
-  快照到 `.agent-team/evidence/`，使 fork/worktree 机制也变得可后验。
-- **quality_gate 真校验**（item 4）：Merger 目前只信 subagent 自报；development 至少应真跑一次 compile/test。
+- **真实模型是否照提示词做**：第 3 层的模型是按剧本走的假模型，只能证明集成是通的。要验证遵从度，
+  仍需登录后用真实模型跑压测项目。

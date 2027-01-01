@@ -143,11 +143,12 @@ def launch_test():
     root = os.path.join(tmpdir(), "has space")
     shutil.copytree(HOOKS, f"{root}/hooks")
     with open(f"{root}/hooks/hooks.json", encoding="utf-8") as f:
-        commands = [h["command"] for g in json.load(f)["hooks"]["PreToolUse"] for h in g["hooks"]]
+        commands = [h["command"] for event in json.load(f)["hooks"].values()
+                    for g in event for h in g["hooks"]]
     codes = [subprocess.run(c, shell=True, input="{}", text=True, capture_output=True,
                             env={**os.environ, "CLAUDE_PLUGIN_ROOT": root}).returncode
              for c in commands]
-    check("插件路径含空格仍能启动全部 hook", len(codes) == 4 and not any(codes))
+    check("插件路径含空格仍能启动全部 hook", codes and not any(codes))
 
 
 try:

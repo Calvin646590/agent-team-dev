@@ -116,11 +116,11 @@ def verify_artifacts(name, cfg):
 
 
 def run_dev_tests(cfg):
-    """development 场景真跑 vitest，以退出码为准。返回 (ok_bool, detail)。"""
+    """development 场景真跑 vitest，以退出码为准。没跑成也算失败。返回 (ok_bool, detail)。"""
     project_dir = os.path.join(PT_ROOT, cfg["dir"])
     vitest = os.path.join(project_dir, "node_modules", ".bin", "vitest")
     if not os.path.exists(vitest):
-        return None, f"node_modules/.bin/vitest 不存在（未 npm install）—— 跳过真跑，仅校验源码文件存在"
+        return False, f"未安装依赖，测试没有跑（先执行 npm ci --prefix pressure-test/{cfg['dir']}）"
     try:
         r = subprocess.run([vitest, "run"], cwd=project_dir,
                            capture_output=True, text=True, timeout=180)
@@ -162,13 +162,8 @@ def main():
 
         if cfg["run_tests"]:
             res, detail = run_dev_tests(cfg)
-            if res is True:
-                print("  " + ok(f"测试: {detail}"))
-            elif res is False:
-                any_fail = True
-                print("  " + bad(f"测试: {detail}"))
-            else:
-                print("  " + warn(f"测试: {detail}"))
+            any_fail = any_fail or not res
+            print("  " + (ok if res else bad)(f"测试: {detail}"))
         print()
 
     if any_fail:

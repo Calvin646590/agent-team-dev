@@ -6,22 +6,20 @@ verify.py 只证明「交付物存在」——但一个 LLM 完全可以一次�
 再编一段 log 谎称"DAG 调度 + fork 隔离 + 快照"都跑过。本脚本专门抓这种叙述造假：
 检查编排机制是否在磁盘上留下了**真实、不可伪造**的痕迹。
 
-可后验校验的机制（留痕，本脚本检查）：
-  - office 写前快照：snapshots/<id>-<timestamp>/，时间戳必须是真实 date 输出
-  - log.md 时间戳真实性：真跑会调用 date，造假常留裸日期/占位符
+检查的痕迹：
+  - office 写前快照：每个快照目录须有 hook 写的 MANIFEST.jsonl，且记录与磁盘上的快照文件对得上
+  - directory-fork / git-worktree：.agent-team/evidence/*.jsonl 的记录须可解析、时间真实、字段完整
+  - log.md 时间戳真实性：启发式，仅 WARN
+没有证据（旧实测早于 evidence hook）只提示；有证据但对不上就判失败。
 
-无法后验校验的机制（痕迹会被 accept 清理，只能在运行当时取证）：
-  - content/research 的 directory-fork：overlay accept 后 forks/ 被删，事后无据
-  - development 的 worktree：accept 后清理
-  → 这些场景必须在「运行当时」保留证据，本脚本会明确标注 UNVERIFIABLE，绝不假装通过。
-
-退出码：全部通过/仅有不可校验项 0；发现造假或机制缺失 1。
+退出码：通过或仅有提示 0；发现造假或机制缺失 1。
 """
 import sys
 import os
 import re
 import json
 import subprocess
+from datetime import datetime
 
 PT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_ROOT = os.path.dirname(PT_ROOT)
@@ -35,17 +33,32 @@ G, R, Y, B, X = "\033[32m", "\033[31m", "\033[33m", "\033[1m", "\033[0m"
 def ok(s):     return f"{G}PASS{X} {s}"
 def bad(s):    return f"{R}FAIL{X} {s}"
 def warn(s):   return f"{Y}WARN{X} {s}"
-def unver(s):  return f"{Y}UNVERIFIABLE{X} {s}"
 
 
-def is_fabricated_timestamp(ts):
-    """判断快照目录名里的时间戳是否是 LLM 编的占位符而非真实 date 输出。
-    真实: 20260526T213355 ；造假典型: 20260526T000000 / TIMESTAMP / <timestamp>
-    """
-    m = re.search(r"T(\d{6})$", ts)
-    if not m:
-        return True  # 根本没有合法时分秒结构
-    return m.group(1) == "000000"  # 全零 = date 永不产出，必为手打占位符
+def read_records(path):
+    """读 hook 写的 .jsonl。返回 (记录, 问题)；有任何一行不可信就给出问题。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            recs = [json.loads(line) for line in f if line.strip()]
+        times = [datetime.fromisoformat(r["ts"]) for r in recs]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return [], f"无法解析或时间戳非法: {e!r}"
+    if not recs:
+        return [], "没有任何记录"
+    # 手打占位符的特征是每条都恰好零点；单条恰好零点可以是真的
+    if all((t.hour, t.minute, t.second) == (0, 0, 0) for t in times):
+        return [], "全部时间戳都恰好零点，疑似占位符"
+    return recs, None
+
+
+def snapshot_problem(project, snap_dir):
+    """真实快照必有 hook 写的 MANIFEST，且每条记录都能在磁盘上找到对应文件。"""
+    recs, problem = read_records(os.path.join(snap_dir, "MANIFEST.jsonl"))
+    if problem:
+        return f"MANIFEST.jsonl {problem}"
+    missing = [str(r.get("snapshot")) for r in recs
+               if not os.path.isfile(os.path.join(project, str(r.get("snapshot"))))]
+    return f"记录了快照但文件不存在: {', '.join(missing)}" if missing else None
 
 
 def check_office_snapshots():
@@ -55,7 +68,7 @@ def check_office_snapshots():
     零快照是**正确**结果，不应判负。因此本检查不再数"应有几个快照"，而是验证：
       1. 真实 hook 代码存在且已在 hooks.json 注册
       2. hook 自测通过（真覆盖→真快照→真时间戳），以退出码为准
-      3. 任何遗留快照目录都不得是伪造时间戳（保留旧造假探测）
+      3. 任何已有快照目录都要与它的 MANIFEST 对得上
     返回 (fail_bool, lines)。
     """
     lines, fail = [], False
@@ -91,16 +104,16 @@ def check_office_snapshots():
         fail = True
         lines.append("  " + bad("缺 test_office_snapshot_hook.py 自测"))
 
-    # 3. 遗留快照造假探测（任何 pressure-test 项目里残留的伪造时间戳目录）
+    # 3. 已有快照与 MANIFEST 对账
     for proj in ("team-onboard", "travel-blog", "market-report"):
-        snap_root = os.path.join(PT_ROOT, proj, ".agent-team", "snapshots")
-        if not os.path.isdir(snap_root):
-            continue
-        for d in sorted(os.listdir(snap_root)):
-            full = os.path.join(snap_root, d)
-            if os.path.isdir(full) and is_fabricated_timestamp(d):
+        project = os.path.join(PT_ROOT, proj)
+        snap_root = os.path.join(project, ".agent-team", "snapshots")
+        for d in sorted(os.listdir(snap_root)) if os.path.isdir(snap_root) else []:
+            problem = os.path.isdir(os.path.join(snap_root, d)) and snapshot_problem(
+                project, os.path.join(snap_root, d))
+            if problem:
                 fail = True
-                lines.append("  " + bad(f"残留伪造时间戳快照: {proj}/.agent-team/snapshots/{d}"))
+                lines.append("  " + bad(f"快照不可信: {proj}/.agent-team/snapshots/{d} —— {problem}"))
     return fail, lines
 
 
@@ -141,34 +154,32 @@ FORKEV_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                "test_fork_evidence_hook.py")
 SECURITY_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  "test_hook_security.py")
+VERIFIER_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "test_verifier.py")
 WTEV_SELFTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "test_worktree_evidence_hook.py")
 
 
-def check_existing_fork_evidence():
-    """核对已存在的 content/research 项目里的 fork 证据（如有）。
-    老的实测运行早于 evidence hook，没有证据是诚实的（非造假）——如实标注，不判负。
-    若有证据则校验：时间戳真实、fork 字段非空。"""
-    lines = []
-    for name, d in [("content", "travel-blog"), ("research", "market-report")]:
-        ev = os.path.join(PT_ROOT, d, ".agent-team", "evidence", "forks.jsonl")
-        if not os.path.exists(ev):
-            lines.append(warn(f"{name}({d}): 无 fork 证据 —— 本次实测早于 evidence hook（非造假；"
-                              f"重跑后即自动留痕）。机制本身已由上方自测背书"))
+def check_existing_evidence():
+    """核对各项目里已有的隔离证据。返回 (fail_bool, lines)。"""
+    fail, lines = False, []
+    for name, proj, filename, key in [
+            ("content", "travel-blog", "forks.jsonl", "fork"),
+            ("research", "market-report", "forks.jsonl", "fork"),
+            ("development", "shape-calc", "worktrees.jsonl", "worktree")]:
+        path = os.path.join(PT_ROOT, proj, ".agent-team", "evidence", filename)
+        if not os.path.exists(path):
+            lines.append(warn(f"{name}({proj}): 无 {key} 证据 —— 实测早于 evidence hook，重跑后自动留痕"))
             continue
-        try:
-            recs = [json.loads(l) for l in open(ev, encoding="utf-8") if l.strip()]
-        except Exception as e:
-            lines.append(bad(f"{name}: 证据文件损坏: {e}"))
-            continue
-        bad_ts = [r for r in recs if "T00:00:00" in r.get("ts", "")
-                  or not re.match(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", r.get("ts", ""))]
-        forks = {r.get("fork") for r in recs}
-        if bad_ts:
-            lines.append(bad(f"{name}: {len(bad_ts)} 条证据时间戳伪造/非法"))
+        recs, problem = read_records(path)
+        if not problem and not all(r.get(key) and r.get("file") for r in recs):
+            problem = f"有记录缺少 {key} / file 字段"
+        if problem:
+            fail = True
+            lines.append(bad(f"{name}({proj}): 证据不可信 —— {problem}"))
         else:
-            lines.append(ok(f"{name}: {len(recs)} 条 fork 证据，涉及 {len(forks)} 个 fork，时间戳均真实"))
-    return lines
+            lines.append(ok(f"{name}({proj}): {len(recs)} 条证据，涉及 {len({r[key] for r in recs})} 个 {key}"))
+    return fail, lines
 
 
 def main():
@@ -192,12 +203,23 @@ def main():
     fail, line = run_selftest(FORKEV_SELFTEST, "fork-evidence-guard")
     print("  " + line)
     any_fail = any_fail or fail
-    for l in check_existing_fork_evidence():
-        print("  " + l)
     print()
 
     print(f"{B}■ git-worktree 运行时证据（方案二·收尾：留痕使 worktree 隔离可后验）{X}")
     fail, line = run_selftest(WTEV_SELFTEST, "worktree-evidence-guard")
+    print("  " + line)
+    any_fail = any_fail or fail
+    print()
+
+    print(f"{B}■ 已有隔离证据对账{X}")
+    fail, lines = check_existing_evidence()
+    for l in lines:
+        print("  " + l)
+    any_fail = any_fail or fail
+    print()
+
+    print(f"{B}■ 校验器自测（真证据须通过，假证据须变红）{X}")
+    fail, line = run_selftest(VERIFIER_SELFTEST, "verifier")
     print("  " + line)
     any_fail = any_fail or fail
     print()
